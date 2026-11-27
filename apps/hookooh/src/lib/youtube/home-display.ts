@@ -13,10 +13,12 @@ export type CompetitorAvatar = { name: string; thumbnail_url: string | null };
 export type HomeProject = {
   id: string;
   name: string;
+  project_code: string | null;
   brand_name: string | null;
   industry: string | null;
   status: string;
   legacy?: boolean;
+  created_at?: string;
   updated_at: string;
   platform?: string;
   own_channel_name: string | null;
@@ -110,11 +112,13 @@ export function presentListedProject(row: Record<string, any>): HomeProject {
   return {
     id: String(row.id),
     name: row.name,
+    project_code: row.project_code || null,
     platform: row.platform || 'youtube',
     brand_name: row.brand_name || null,
     industry: row.industry || null,
     status: row.status === 'archived' ? 'completed' : row.status,
     legacy: Boolean(row.legacy),
+    created_at: String(row.created_at || ''),
     updated_at: String(row.updated_at || ''),
     own_channel_name: row.own_channel_name || null,
     own_thumbnail_url: row.own_thumbnail_url || null,

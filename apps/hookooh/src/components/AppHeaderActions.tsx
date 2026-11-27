@@ -55,12 +55,12 @@ export default function AppHeaderActions({
       </Link>
       <button
         type="button"
-        className="relative rounded-full p-1 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+        className="relative rounded-full p-1.5 text-amber-400 hover:bg-amber-50 hover:text-amber-500"
         aria-label="Notifications"
         onClick={() => setOpen(open === 'notes' ? '' : 'notes')}
       >
-        <NavIcon name="BellIcon" itemKey="notes" className="h-9 w-9 rounded-full" size={18} />
-        {notes.length ? <span className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white" /> : null}
+        <Icon name="BellIcon" size={20} />
+        {notes.length ? <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" /> : null}
       </button>
       {open === 'notes' ? (
         <div className={`${menu} w-80`}>

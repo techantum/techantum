@@ -586,27 +586,81 @@ export async function listEvents(accountId: string) {
   return rows;
 }
 
-export type NavItem = { href: string; label: string; icon: string; key?: string; locked?: boolean; children?: NavItem[] };
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: string;
+  key?: string;
+  locked?: boolean;
+  divider?: boolean;
+  children?: NavItem[];
+};
 
-function youtubeNavChildren(locked = false, role?: PlatformRole): NavItem[] {
-  const children: NavItem[] = [
-    { href: '/youtube', label: 'Dashboard', icon: 'Squares2X2Icon', key: 'yt-dashboard', locked },
-    { href: '/projects', label: 'Projects', icon: 'FolderIcon', key: 'yt-projects', locked },
-    { href: '/youtube/quick-analysis', label: 'Quick Analysis', icon: 'BoltIcon', key: 'yt-quick-analysis', locked },
-    { href: '/youtube/quick-reports', label: 'Quick Reports', icon: 'DocumentChartBarIcon', key: 'yt-quick-reports', locked },
-  ];
-  if (locked || canManageHookoohKnowledge(role)) {
-    children.push({ href: '/youtube/ai-training', label: 'Hookooh Agent', icon: 'SparklesIcon', key: 'yt-hookooh', locked });
-  }
-  if (locked || isSuperAdmin(role)) {
-    children.push({ href: '/youtube/settings', label: 'Settings', icon: 'Cog6ToothIcon', key: 'yt-settings', locked });
-  }
-  return children;
+function researchNavGroup(locked = false, hrefFor: (path: string) => string = (path) => path): NavItem {
+  return {
+    href: hrefFor('/research/reports'),
+    label: 'Research',
+    icon: 'ViewfinderCircleIcon',
+    key: 'research',
+    locked,
+    children: [
+      { href: hrefFor('/research/new'), label: 'New Research', icon: 'PlusIcon', key: 'research-new', locked },
+      { href: hrefFor('/research/reports'), label: 'Reports', icon: 'DocumentChartBarIcon', key: 'research-reports', locked },
+    ],
+  };
 }
 
-function withYoutubeChildren(item: NavItem, role?: PlatformRole): NavItem {
-  if (item.key !== FEATURE_YOUTUBE && item.href !== '/youtube' && !item.href.startsWith('/billing?need=youtube')) return item;
-  return { ...item, label: 'Business Research', children: youtubeNavChildren(Boolean(item.locked), role) };
+function setupNavGroup(role: PlatformRole, includeCms = false): NavItem {
+  const children: NavItem[] = [];
+  if (canManageHookoohKnowledge(role) || isSuperAdmin(role) || isPlatformAdmin(role)) {
+    children.push({
+      href: '/youtube/ai-training',
+      label: 'Hookooh Agent',
+      icon: 'HookoohAgent',
+      key: 'yt-hookooh',
+    });
+  }
+  if (includeCms) {
+    children.push({ href: '/cms', label: 'CMS', icon: 'PencilSquareIcon', key: 'cms' });
+    children.push({ href: '/branding', label: 'Branding', icon: 'SwatchIcon', key: 'branding' });
+  }
+  children.push({ href: '/settings', label: 'Settings', icon: 'Cog6ToothIcon', key: 'settings' });
+  return {
+    href: '/settings',
+    label: 'Setup',
+    icon: 'WrenchScrewdriverIcon',
+    key: 'setup',
+    children,
+  };
+}
+
+/** Core workspace links shared by subscriber and admin roles. */
+function workspaceCoreNav(locked = false, role?: PlatformRole, hrefFor: (path: string) => string = (path) => path): NavItem[] {
+  return [
+    { href: hrefFor('/projects'), label: 'Projects', icon: 'FolderIcon', key: 'yt-projects', locked },
+    researchNavGroup(locked, hrefFor),
+    { href: hrefFor('/youtube/quick-analysis'), label: 'Analytics', icon: 'ChartBarIcon', key: 'yt-analytics', locked },
+  ];
+}
+
+/** Flat subscriber sidebar matching the product dashboard design. */
+function subscriberWorkspaceNav(role: PlatformRole, access: Access, _catalog: CatalogFeature[]): NavItem[] {
+  const home = homePathForRole(role);
+  const ytLocked = !access.has(FEATURE_YOUTUBE);
+  const ytHref = (path: string) => (ytLocked ? `/billing?need=youtube` : path);
+  const items: NavItem[] = [
+    { href: home, label: 'Dashboard', icon: 'HomeIcon', key: 'dashboard' },
+    ...workspaceCoreNav(ytLocked, role, ytHref),
+  ];
+
+  items.push({ href: '#', label: '', icon: '', key: 'nav-divider', divider: true });
+
+  const canBilling = role === 'subscriber_admin' || role === 'owner';
+  if (canBilling) {
+    items.push({ href: '/billing', label: 'Billing', icon: 'CreditCardIcon', key: 'billing' });
+  }
+  items.push(setupNavGroup(role, false));
+  return items;
 }
 
 export async function platformDashboard() {
@@ -707,65 +761,56 @@ export async function cancelAccountSubscription(accountId: string, createdBy: st
 
 export function navigationFor(role: PlatformRole, access: Access, catalog: CatalogFeature[] = []): NavItem[] {
   if (isPlatformAdmin(role)) {
+    const ytLocked = !access.has(FEATURE_YOUTUBE);
+    const ytHref = (path: string) => (ytLocked ? `/billing?need=youtube` : path);
     return [
-      { href: '/admin', label: 'Dashboard', icon: 'HomeIcon' },
-      withYoutubeChildren({ href: '/youtube', label: 'Business Research', icon: 'PlayCircleIcon', key: FEATURE_YOUTUBE }, role),
+      { href: '/admin', label: 'Dashboard', icon: 'HomeIcon', key: 'dashboard' },
+      ...workspaceCoreNav(ytLocked, role, ytHref),
       { href: '/leads', label: 'Places', icon: 'MapPinIcon', key: FEATURE_LEADS },
-      { href: '/subscriptions', label: 'Subscriptions', icon: 'CreditCardIcon' },
-      { href: '/settings', label: 'Settings', icon: 'Cog6ToothIcon' },
+      { href: '/subscriptions', label: 'Subscriptions', icon: 'CreditCardIcon', key: 'subscriptions' },
+      setupNavGroup(role, false),
     ];
   }
   if (isSuperAdmin(role)) {
-    const items: NavItem[] = [{ href: '/superadmin', label: 'Dashboard', icon: 'HomeIcon' }];
-    const seen = new Set(['/superadmin', '/home']);
+    const ytLocked = !access.has(FEATURE_YOUTUBE);
+    const ytHref = (path: string) => (ytLocked ? `/billing?need=youtube` : path);
+    const items: NavItem[] = [
+      { href: '/superadmin', label: 'Dashboard', icon: 'HomeIcon', key: 'dashboard' },
+      ...workspaceCoreNav(ytLocked, role, ytHref),
+    ];
+    const seen = new Set([
+      '/superadmin',
+      '/home',
+      '/youtube',
+      '/projects',
+      '/research/new',
+      '/research/reports',
+      FEATURE_YOUTUBE,
+      'research',
+      'yt-analytics',
+    ]);
     const apps = access.features.length ? access.features : catalog;
     for (const feature of apps) {
-      if (seen.has(feature.route)) continue;
+      if (feature.feature_key === FEATURE_YOUTUBE) continue;
+      if (feature.feature_key === FEATURE_TEAM) continue;
+      if (seen.has(feature.route) || seen.has(feature.feature_key)) continue;
       seen.add(feature.route);
-      items.push(withYoutubeChildren({ href: feature.route, label: feature.sidebar_label || feature.name, icon: feature.icon || 'Squares2X2Icon', key: feature.feature_key }, role));
+      seen.add(feature.feature_key);
+      items.push({
+        href: feature.route,
+        label: feature.sidebar_label || feature.name,
+        icon: feature.icon || 'Squares2X2Icon',
+        key: feature.feature_key,
+      });
     }
-    if (!apps.length) {
-      items.push(
-        withYoutubeChildren({ href: '/youtube', label: 'Business Research', icon: 'PlayCircleIcon', key: FEATURE_YOUTUBE }, role),
-        { href: '/leads', label: 'Places', icon: 'MapPinIcon', key: FEATURE_LEADS },
-      );
+    if (!apps.some((feature) => feature.feature_key === FEATURE_LEADS) && !items.some((item) => item.key === FEATURE_LEADS)) {
+      items.push({ href: '/leads', label: 'Places', icon: 'MapPinIcon', key: FEATURE_LEADS });
     }
     items.push(
-      { href: '/subscriptions', label: 'Subscriptions', icon: 'CreditCardIcon' },
-      { href: '/cms', label: 'CMS', icon: 'PencilSquareIcon' },
-      { href: '/branding', label: 'Branding', icon: 'SwatchIcon' },
-      { href: '/settings', label: 'Settings', icon: 'Cog6ToothIcon' },
+      { href: '/subscriptions', label: 'Subscriptions', icon: 'CreditCardIcon', key: 'subscriptions' },
+      setupNavGroup(role, true),
     );
     return items;
   }
-  const home = homePathForRole(role);
-  const items: NavItem[] = [{ href: home, label: 'Home', icon: 'HomeIcon' }];
-  const seen = new Set([home, '/home']);
-  for (const feature of access.features) {
-    if (feature.feature_key === FEATURE_TEAM && role !== 'subscriber_admin' && role !== 'owner') continue;
-    if (seen.has(feature.route)) continue;
-    seen.add(feature.route);
-    items.push(withYoutubeChildren({ href: feature.route, label: feature.sidebar_label, icon: feature.icon, key: feature.feature_key }, role));
-  }
-  const missing = catalog.filter((feature) => {
-    if (access.has(feature.feature_key)) return false;
-    if (feature.feature_key === FEATURE_TEAM && role !== 'subscriber_admin' && role !== 'owner') return false;
-    return true;
-  });
-  for (const feature of missing) {
-    if (seen.has(feature.route) || seen.has(feature.feature_key)) continue;
-    seen.add(feature.feature_key);
-    items.push(withYoutubeChildren({
-      href: feature.route || '/billing',
-      label: feature.sidebar_label || feature.name,
-      icon: feature.icon || 'Squares2X2Icon',
-      key: feature.feature_key,
-      locked: true,
-    }, role));
-  }
-  if (role === 'subscriber_admin' || role === 'owner') {
-    items.push({ href: '/billing', label: 'Billing', icon: 'CreditCardIcon' });
-  }
-  items.push({ href: '/settings', label: 'Settings', icon: 'Cog6ToothIcon' });
-  return items;
+  return subscriberWorkspaceNav(role, access, catalog);
 }

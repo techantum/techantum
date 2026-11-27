@@ -90,10 +90,15 @@ function Explorer() {
   const [busy, setBusy] = useState('');
   const [menu, setMenu] = useState('');
   const [menuPos, setMenuPos] = useState({ top: 0, right: 0 });
+  const [analysisMode, setAnalysisMode] = useState<'channels' | 'videos'>('channels');
+  const [researchTab, setResearchTab] = useState('videos');
+  const [projectMeta, setProjectMeta] = useState<{ name?: string; project_code?: string | null } | null>(null);
+  const [urlDraft, setUrlDraft] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
 
   const own = channels.find((channel) => channel.relationship === 'own');
   const competitors = channels.filter((channel) => channel.relationship === 'competitor');
+  const competitorSlots = [0, 1, 2].map((index) => competitors[index] || null);
 
   const videoQuery = (nextPage: number, next: typeof filters, channelIds: string[]) => {
     const params = new URLSearchParams({
@@ -193,7 +198,11 @@ function Explorer() {
     const channelIds = search?.get('channel') || '';
     (async () => {
       try {
-        const channelRows = await reloadChannels();
+        const [channelRows, projectBody] = await Promise.all([
+          reloadChannels(),
+          yt(`projects/${projectId}`).catch(() => null),
+        ]);
+        if (projectBody) setProjectMeta({ name: projectBody.name, project_code: projectBody.project_code });
         const filterTask = yt(`projects/${projectId}/filters${channelIds ? `?channelIds=${channelIds}` : ''}`)
           .then((options) => setFilterOptions(options))
           .catch(() => undefined);
@@ -259,12 +268,44 @@ function Explorer() {
   }, []);
 
   const openAnalyse = () => {
+    if (!selected.length) {
+      setError('Select at least one video to analyze.');
+      return;
+    }
+    setError('');
+    void generateReport();
+  };
+
+  const openCompare = () => {
     if (selected.length < 2) {
       setError('Select at least two videos to compare.');
       return;
     }
     setError('');
     setAnalyseOpen(true);
+  };
+
+  const importUrls = async () => {
+    const urls = urlDraft.split(/[\n,\s]+/).map((item) => item.trim()).filter(Boolean);
+    if (!urls.length) {
+      setError(`Paste one or more ${copy.label} ${copy.content} URLs.`);
+      return;
+    }
+    setBusy('urls');
+    setError('');
+    try {
+      await yt(`projects/${projectId}/videos/urls`, {
+        method: 'POST',
+        body: JSON.stringify({ urls }),
+      });
+      setUrlDraft('');
+      setMessage(`Imported ${urls.length} ${copy.content}${urls.length === 1 ? '' : 's'}.`);
+      await load(1, filters);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Could not import ${copy.content} URLs`);
+    } finally {
+      setBusy('');
+    }
   };
 
   const createAnalysis = async (config: AnalyseConfig, name: string, mode: 'compare' | 'insights' = 'compare') => yt(`projects/${projectId}/ai-analyses`, {
@@ -379,9 +420,11 @@ function Explorer() {
       const report = await yt(`projects/${projectId}/research-reports`, {
         method: 'POST',
         body: JSON.stringify({
-          name: `Selected videos · ${selected.length} · ${new Date().toISOString().slice(0, 10)}`,
+          name: `Video Analysis Report · ${selected.length} · ${new Date().toISOString().slice(0, 10)}`,
           report_type: 'performance',
           videoIds: selected,
+          platform,
+          analysis_mode: analysisMode === 'channels' ? 'channel_wise' : 'specific_video',
         }),
       });
       router.push(`${base}/reports/${report.id}`);
@@ -420,6 +463,15 @@ function Explorer() {
 
   if (loading) return <PageLoader label="Loading research…" />;
 
+  const researchTabs = [
+    { id: 'videos', label: copy.id === 'youtube' ? 'Videos (Comparison)' : 'Posts (Comparison)' },
+    { id: 'insights', label: `${titleCase(copy.entity)} Insights`, href: `${base}/overview` },
+    { id: 'audience', label: 'Audience', href: `${base}/overview` },
+    { id: 'themes', label: 'Content Themes', href: `${base}/analysis` },
+    { id: 'keywords', label: 'Keywords', href: `${base}/analysis` },
+    { id: 'recommendations', label: 'Recommendations', href: `${base}/channel-compare` },
+  ];
+
   return (
     <div className="flex h-[calc(100dvh-var(--yt-sticky)+5.5rem)] flex-col gap-3">
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
@@ -433,92 +485,154 @@ function Explorer() {
       ) : null}
       {message ? <AdminAlert>{message}</AdminAlert> : null}
 
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm text-slate-500">
+            <Link href="/projects" className="font-medium text-violet-700 hover:text-violet-900">Projects</Link>
+            {' › '}
+            <Link href={projectId ? `/projects/${projectId}` : '/projects'} className="font-medium text-violet-700 hover:text-violet-900">
+              {projectMeta?.name || 'Project'}
+            </Link>
+            {' › Research › '}
+            <span className="text-slate-700">{copy.label} Analysis</span>
+          </p>
+          <h1 className="mt-2 inline-flex items-center gap-2 font-bricolage text-3xl font-bold tracking-tight text-slate-900">
+            <PlatformLogo platform={platform} className="h-8 w-8" />
+            {copy.label} Analysis
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Analyse and compare {copy.label} {copy.entityPlural} or specific {copy.contentPlural} from competitors.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
+            Project: {projectMeta?.name || '—'}{projectMeta?.project_code ? ` (${projectMeta.project_code})` : ''}
+          </span>
+          <Link href="/projects" className={partnerBtnSecondary}>
+            <Icon name="ArrowsRightLeftIcon" size={16} /> Change Platform
+          </Link>
+        </div>
+      </div>
+
       <section className="rounded-[28px] border border-slate-100 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Platform</span>
-            <span className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-sm font-semibold ${copy.accent}`}>
-              <PlatformLogo platform={platform} className="h-6 w-6" />
-              {copy.label}
-            </span>
-            <span className="text-xs text-slate-400">This project researches {copy.label} {copy.entityPlural}</span>
-          </div>
-          <p className="text-xs font-medium text-slate-500">{channels.length} {copy.label} {channels.length === 1 ? copy.entity : copy.entityPlural} in this project</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold text-slate-700">Analyse By</span>
+          <button
+            type="button"
+            className={`rounded-full px-3.5 py-1.5 text-sm font-semibold ${analysisMode === 'channels' ? 'border border-violet-300 bg-violet-50 text-violet-700' : 'border border-slate-200 text-slate-500'}`}
+            onClick={() => setAnalysisMode('channels')}
+          >
+            {titleCase(copy.entity)}-wise (Compare {titleCase(copy.entityPlural)})
+          </button>
+          <button
+            type="button"
+            className={`rounded-full px-3.5 py-1.5 text-sm font-semibold ${analysisMode === 'videos' ? 'border border-violet-300 bg-violet-50 text-violet-700' : 'border border-slate-200 text-slate-500'}`}
+            onClick={() => setAnalysisMode('videos')}
+          >
+            Specific {titleCase(copy.content)} (Compare {titleCase(copy.contentPlural)})
+          </button>
         </div>
 
-        <div className="mt-5 grid gap-6 xl:grid-cols-[minmax(17rem,20rem)_1fr] xl:items-start">
-          <div>
-            <p className="mb-2 text-xs font-semibold text-slate-500">{copy.ownLabel}</p>
-            {own ? (
-              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-3 py-3">
-                <Avatar src={own.thumbnail_url} name={own.channel_name} className="h-11 w-11" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-900">{handleLabel(own.channel_handle) || own.channel_name || own.youtube_channel_id}</p>
-                  <p className="truncate text-xs text-slate-400">{own.channel_name || `Your ${copy.entity}`}</p>
-                </div>
-                {copy.id === 'facebook' && !own.meta_connected ? (
-                  manage ? (
-                    <a className="text-xs font-semibold text-secondary" href={facebookPageConnectHref(projectId, `${base}/posts`)}>Connect Page</a>
-                  ) : (
-                    <Chip className="bg-amber-50 text-amber-800">Not connected</Chip>
-                  )
-                ) : (
-                  <Chip className="bg-emerald-50 text-emerald-700">Connected</Chip>
-                )}
-              </div>
-            ) : manage ? (
-              <button type="button" className="flex w-full items-center justify-center rounded-2xl border border-dashed border-slate-300 px-3 py-6 text-sm font-semibold text-secondary hover:border-secondary/50 hover:bg-orange-50/40" onClick={() => setAdding('own')}>
-                Connect your {copy.entity}
-              </button>
-            ) : (
-              <p className="rounded-2xl border border-slate-100 px-3 py-6 text-sm text-slate-400">No own {copy.entity} yet</p>
-            )}
-          </div>
-          <div className="min-w-0">
-            <p className="mb-2 text-xs font-semibold text-slate-500">{copy.competitorLabel} · {competitors.length}</p>
-            <div className="flex flex-wrap items-stretch gap-3">
-              {competitors.map((row, index) => (
-                <div key={row.id} className="flex min-w-[13.5rem] flex-1 items-center gap-3 rounded-2xl border border-slate-200 bg-white px-3 py-3 sm:max-w-[18rem]">
-                  <Avatar src={row.thumbnail_url} name={row.channel_name} className="h-11 w-11" tone={AVATAR_TONES[index % AVATAR_TONES.length]} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-900">{row.channel_name || handleLabel(row.channel_handle)}</p>
-                    <p className="truncate text-xs text-slate-400">{handleLabel(row.channel_handle) || row.youtube_channel_id}</p>
+        {analysisMode === 'channels' ? (
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="mb-2 text-xs font-semibold text-slate-500">Competitor {copy.entityPlural}</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {competitorSlots.map((row, index) => (
+                  <div key={row?.id || `slot-${index}`} className="flex min-h-[3.5rem] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-3 py-2.5">
+                    {row ? (
+                      <>
+                        <Avatar src={row.thumbnail_url} name={row.channel_name} className="h-9 w-9" tone={AVATAR_TONES[index % AVATAR_TONES.length]} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-slate-900">{row.channel_name || handleLabel(row.channel_handle)}</p>
+                          <p className="truncate text-xs text-slate-400">{handleLabel(row.channel_handle) || row.youtube_channel_id}</p>
+                        </div>
+                        {manage ? (
+                          <button type="button" className="rounded-full p-1 text-slate-300 hover:bg-rose-50 hover:text-rose-600" aria-label={`Remove ${row.channel_name || 'competitor'}`} disabled={busy === `remove:${row.id}`} onClick={() => removeChannel(row)}>
+                            <Icon name="XMarkIcon" size={16} />
+                          </button>
+                        ) : null}
+                      </>
+                    ) : manage ? (
+                      <button type="button" className="flex w-full items-center justify-center gap-1.5 text-sm font-semibold text-violet-700" onClick={() => setAdding('competitor')}>
+                        <Icon name="PlusIcon" size={16} /> Channel {index + 1}
+                      </button>
+                    ) : (
+                      <span className="text-sm text-slate-400">Empty slot</span>
+                    )}
                   </div>
-                  {manage ? (
-                    <button type="button" className="rounded-full p-1 text-slate-300 hover:bg-rose-50 hover:text-rose-600" aria-label={`Remove ${row.channel_name || 'competitor'}`} disabled={busy === `remove:${row.id}`} onClick={() => removeChannel(row)}>
-                      <Icon name="XMarkIcon" size={16} />
-                    </button>
-                  ) : null}
-                </div>
-              ))}
-              {manage && competitors.length < MAX_PROJECT_COMPETITORS ? (
-                <button type="button" className="inline-flex min-h-[4.25rem] min-w-[11rem] items-center justify-center gap-1.5 rounded-2xl border border-dashed border-secondary/70 px-4 text-sm font-semibold text-secondary hover:bg-orange-50/70" onClick={() => setAdding('competitor')}>
-                  <Icon name="PlusIcon" size={16} /> Add competitor {copy.entity}
+                ))}
+              </div>
+              {!own && manage ? (
+                <button type="button" className="mt-3 text-sm font-semibold text-violet-700" onClick={() => setAdding('own')}>
+                  + Connect your own {copy.entity}
                 </button>
-              ) : manage ? (
-                <Link href={`${base}/channels?from=research`} className="self-center text-xs font-semibold text-slate-500">Manage competitors</Link>
               ) : null}
             </div>
+            {canImport ? (
+              <AdminButton variant="primary" loading={fetching} process={false} disabled={!channels.length} onClick={() => fetchFromChannels(channels)}>
+                <Icon name="MagnifyingGlassIcon" size={16} /> Fetch & Analyze
+              </AdminButton>
+            ) : null}
           </div>
-        </div>
+        ) : (
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 text-sm font-medium text-slate-700">
+              {titleCase(copy.content)} URLs
+              <textarea
+                className={`${partnerInput} mt-1.5 min-h-[5rem] resize-y`}
+                placeholder={`Paste ${copy.label} ${copy.content} URLs (one per line)`}
+                value={urlDraft}
+                onChange={(event) => setUrlDraft(event.target.value)}
+              />
+            </label>
+            {canImport ? (
+              <AdminButton variant="primary" loading={busy === 'urls'} process={false} onClick={() => void importUrls()}>
+                <Icon name="MagnifyingGlassIcon" size={16} /> Fetch & Analyze
+              </AdminButton>
+            ) : null}
+          </div>
+        )}
       </section>
 
       <section className="flex min-h-[28rem] flex-1 flex-col overflow-hidden rounded-[28px] border border-slate-100 bg-white shadow-sm">
         <div className="z-20 shrink-0 space-y-2 border-b border-slate-100 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1 border-b border-slate-100 pb-2">
+            {researchTabs.map((tab) => {
+              const active = researchTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (tab.href && tab.id !== 'videos') {
+                      router.push(tab.href);
+                      return;
+                    }
+                    setResearchTab(tab.id);
+                  }}
+                  className={`rounded-lg px-3 py-2 text-sm font-semibold ${active ? 'border-b-2 border-violet-600 text-violet-700' : 'text-slate-500 hover:text-slate-800'}`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            {([{ id: 'posts', label: copy.id === 'youtube' ? 'Videos' : 'Posts', count: (filterOptions.placement || []).find((item) => item.id === 'organic')?.count || 0 }, { id: 'ads', label: 'Ads', count: (filterOptions.placement || []).find((item) => item.id === 'paid')?.count || 0 }] as const).map((tab) => {
+            {([{ id: 'posts', label: copy.id === 'youtube' ? 'All Videos' : 'All Posts', count: (filterOptions.placement || []).find((item) => item.id === 'organic')?.count || 0 }, { id: 'ads', label: 'Ads', count: (filterOptions.placement || []).find((item) => item.id === 'paid')?.count || 0 }] as const).map((tab) => {
               const active = tab.id === 'ads' ? filters.placement === 'paid' : filters.placement !== 'paid';
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setBucket(tab.id)}
-                  className={`rounded-full px-3 py-1.5 text-sm font-semibold ${active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                  className={`rounded-full px-3 py-1.5 text-sm font-semibold ${active ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
                 >
-                  {tab.label} {tab.count}
+                  {tab.label}{tab.count ? ` (${tab.count})` : ''}
                 </button>
               );
             })}
+            <span className="text-sm text-slate-500">Selected: {selected.length}</span>
           </div>
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
             <label className="relative min-w-0 flex-1">
@@ -733,26 +847,31 @@ function Explorer() {
       ) : null}
 
       {selected.length ? (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-2 shadow-lg backdrop-blur">
-            <span className="inline-flex items-center gap-2 pl-2 text-sm font-semibold text-slate-700">
-              {selected.length} selected
-              <button type="button" className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Clear selection" onClick={() => { setSelected([]); setPicked({}); }}>
-                <Icon name="XMarkIcon" size={16} />
+        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
+          <div className="pointer-events-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-100 bg-violet-50/95 px-4 py-3 shadow-lg backdrop-blur">
+            <span className="inline-flex items-center gap-2 text-sm font-semibold text-violet-900">
+              {selected.length} {copy.content}{selected.length === 1 ? '' : 's'} selected
+              <button type="button" className="text-xs font-semibold text-violet-700 underline" onClick={() => { setSelected([]); setPicked({}); }}>
+                Clear Selection
               </button>
             </span>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={Boolean(busy) || selected.length < 2}
-              title={selected.length < 2 ? 'Select at least two videos to compare' : 'Run a goal-based comparison'}
-              onClick={openAnalyse}
-            >
-              <Icon name="ChartBarIcon" size={16} /> Analyse selected
-            </button>
-            <button type="button" className="btn-primary" disabled={Boolean(busy)} onClick={generateReport}>
-              <Icon name="DocumentChartBarIcon" size={16} /> Generate report
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy) || selected.length < 2} onClick={openCompare}>
+                Compare
+              </button>
+              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/analysis`)}>
+                Content Analysis
+              </button>
+              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/analysis`)}>
+                Keyword Analysis
+              </button>
+              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/overview`)}>
+                Audience Analysis
+              </button>
+              <button type="button" className={partnerBtnPrimary} disabled={Boolean(busy)} onClick={openAnalyse}>
+                Analyze Selected ({selected.length}) →
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

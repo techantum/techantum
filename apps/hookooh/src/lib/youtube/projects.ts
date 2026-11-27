@@ -93,7 +93,33 @@ const PROJECT_LIST_SELECT = `SELECT p.*,
        (SELECT COUNT(*) FROM youtube_research_reports r WHERE r.project_id=p.id AND r.status <> 'archived') AS report_count
      ${PROJECT_LIST_FROM}`;
 
-export async function listProjects(params: { q?: string; status?: string; bucket?: string; page?: number; pageSize?: number }) {
+async function nextProjectCode(saasId: string | null, partnerId: string | null) {
+  const { rows } = await q<{ max_n: string | null }>(
+    undefined,
+    saasId
+      ? `SELECT MAX(NULLIF(regexp_replace(project_code, '\\D', '', 'g'), '')::int)::text AS max_n
+         FROM youtube_research_projects WHERE saas_account_id=$1 AND project_code ~ '^PRJ-[0-9]+$'`
+      : partnerId
+        ? `SELECT MAX(NULLIF(regexp_replace(project_code, '\\D', '', 'g'), '')::int)::text AS max_n
+           FROM youtube_research_projects WHERE partner_id=$1 AND saas_account_id IS NULL AND project_code ~ '^PRJ-[0-9]+$'`
+        : `SELECT MAX(NULLIF(regexp_replace(project_code, '\\D', '', 'g'), '')::int)::text AS max_n
+           FROM youtube_research_projects WHERE partner_id IS NULL AND saas_account_id IS NULL AND project_code ~ '^PRJ-[0-9]+$'`,
+    saasId || partnerId ? [saasId || partnerId] : []
+  );
+  const next = Number(rows[0]?.max_n || 0) + 1;
+  return `PRJ-${String(next).padStart(3, '0')}`;
+}
+
+export async function listProjects(params: {
+  q?: string;
+  status?: string;
+  bucket?: string;
+  industry?: string;
+  platform?: string;
+  page?: number;
+  pageSize?: number;
+  sort?: string;
+}) {
   const page = Math.max(1, Number(params.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(params.pageSize) || 20));
   const values: unknown[] = [];
@@ -115,9 +141,19 @@ export async function listProjects(params: { q?: string; status?: string; bucket
   }
   if (params.q?.trim()) {
     values.push(`%${params.q.trim()}%`);
-    const search = `(p.name ILIKE $${values.length} OR p.brand_name ILIKE $${values.length} OR p.industry ILIKE $${values.length})`;
+    const search = `(p.name ILIKE $${values.length} OR p.brand_name ILIKE $${values.length} OR p.industry ILIKE $${values.length} OR p.project_code ILIKE $${values.length})`;
     where.push(search);
     countWhere.push(search);
+  }
+  if (params.industry?.trim()) {
+    values.push(params.industry.trim());
+    where.push(`p.industry = $${values.length}`);
+    countWhere.push(`p.industry = $${values.length}`);
+  }
+  if (params.platform?.trim() && params.platform !== 'all') {
+    values.push(asPlatform(params.platform));
+    where.push(`p.platform = $${values.length}`);
+    countWhere.push(`p.platform = $${values.length}`);
   }
   const bucket = String(params.bucket || '');
   const status = String(params.status || '');
@@ -132,8 +168,20 @@ export async function listProjects(params: { q?: string; status?: string; bucket
   } else if (bucket === 'all' || !bucket) {
     /* all workspace projects */
   }
-  const [listed, count, buckets] = await Promise.all([
-    q(undefined, `${PROJECT_LIST_SELECT} WHERE ${where.join(' AND ')} ORDER BY p.updated_at DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, values),
+  const sort = String(params.sort || 'updated_desc');
+  const orderBy =
+    sort === 'name_asc'
+      ? 'p.name ASC'
+      : sort === 'name_desc'
+        ? 'p.name DESC'
+        : sort === 'created_asc'
+          ? 'p.created_at ASC NULLS LAST'
+          : sort === 'created_desc'
+            ? 'p.created_at DESC NULLS LAST'
+            : 'p.updated_at DESC';
+
+  const [listed, count, buckets, industries] = await Promise.all([
+    q(undefined, `${PROJECT_LIST_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, values),
     q<{ count: string }>(undefined, `SELECT COUNT(*)::text AS count ${PROJECT_LIST_FROM} WHERE ${where.join(' AND ')}`, values),
     q<{ total_all: string; todo: string; live: string; completed: string }>(
       undefined,
@@ -145,6 +193,21 @@ export async function listProjects(params: { q?: string; status?: string; bucket
        WHERE ${countWhere.join(' AND ')}`,
       values,
     ),
+    q<{ industry: string }>(
+      undefined,
+      saasId
+        ? `SELECT DISTINCT industry FROM youtube_research_projects
+           WHERE saas_account_id=$1 AND industry IS NOT NULL AND BTRIM(industry) <> ''
+           ORDER BY industry`
+        : partnerId
+          ? `SELECT DISTINCT industry FROM youtube_research_projects
+             WHERE partner_id=$1 AND saas_account_id IS NULL AND industry IS NOT NULL AND BTRIM(industry) <> ''
+             ORDER BY industry`
+          : `SELECT DISTINCT industry FROM youtube_research_projects
+             WHERE partner_id IS NULL AND saas_account_id IS NULL AND industry IS NOT NULL AND BTRIM(industry) <> ''
+             ORDER BY industry`,
+      saasId || partnerId ? [saasId || partnerId] : []
+    ).catch(() => ({ rows: [] as { industry: string }[] })),
   ]);
   return {
     rows: listed.rows.map((row) => {
@@ -163,6 +226,7 @@ export async function listProjects(params: { q?: string; status?: string; bucket
       active: Number(buckets.rows[0]?.live || 0),
       completed: Number(buckets.rows[0]?.completed || 0),
     },
+    industries: industries.rows.map((row) => row.industry),
     page,
     pageSize,
   };
@@ -177,13 +241,28 @@ export async function getProject(id: string) {
 export async function createProject(body: Record<string, unknown>, userId: string) {
   const name = clean(body.name, 120);
   if (!name || name.length < 2) throw new FinanceValidationError('Project name is required.');
+  const saasId = currentSaasAccountId();
+  const partnerId = currentYoutubePartnerId();
+  const projectCode = await nextProjectCode(saasId, partnerId);
   const { rows } = await q(
     undefined,
-    `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [name, clean(body.brand_name ?? body.brandName, 120), clean(body.objective, 2000), clean(body.industry, 120), clean(body.description, 5000), statusOf(body.status), userId, currentYoutubePartnerId(), currentSaasAccountId(), asPlatform(body.platform)]
+    `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform, project_code)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    [
+      name,
+      clean(body.brand_name ?? body.brandName, 120),
+      clean(body.objective, 2000),
+      clean(body.industry, 120),
+      clean(body.description, 5000),
+      statusOf(body.status ?? 'todo'),
+      userId,
+      partnerId,
+      saasId,
+      asPlatform(body.platform),
+      projectCode,
+    ]
   );
-  await audit(userId, 'YouTube Project Created', rows[0].id, { name });
+  await audit(userId, 'YouTube Project Created', rows[0].id, { name, project_code: projectCode });
   return rows[0];
 }
 
@@ -196,23 +275,27 @@ export async function updateProject(id: string, body: Record<string, unknown>, u
   const industry = body.industry !== undefined ? clean(body.industry, 120) : project.industry;
   const description = body.description !== undefined ? clean(body.description, 5000) : project.description;
   const status = body.status !== undefined ? statusOf(body.status) : project.status;
+  const platform = body.platform !== undefined ? asPlatform(body.platform) : asPlatform(project.platform);
   const { rows } = await q(
     undefined,
-    `UPDATE youtube_research_projects SET name=$2, brand_name=$3, objective=$4, industry=$5, description=$6, status=$7 WHERE id=$1 RETURNING *`,
-    [id, name, brand, objective, industry, description, status]
+    `UPDATE youtube_research_projects SET name=$2, brand_name=$3, objective=$4, industry=$5, description=$6, status=$7, platform=$8 WHERE id=$1 RETURNING *`,
+    [id, name, brand, objective, industry, description, status, platform]
   );
-  await audit(userId, 'YouTube Project Updated', id, { name });
+  await audit(userId, 'YouTube Project Updated', id, { name, platform });
   return rows[0];
 }
 
 export async function duplicateProject(id: string, userId: string) {
   const project = await requireProject(id);
   const name = `${String(project.name || 'Project').slice(0, 110)} copy`;
+  const saasId = project.saas_account_id || currentSaasAccountId();
+  const partnerId = project.partner_id || currentYoutubePartnerId();
+  const projectCode = await nextProjectCode(saasId, partnerId);
   const created = await q(
     undefined,
-    `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform)
-     VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9) RETURNING *`,
-    [name, project.brand_name, project.objective, project.industry, project.description, userId, project.partner_id || currentYoutubePartnerId(), project.saas_account_id || currentSaasAccountId(), asPlatform(project.platform)]
+    `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform, project_code)
+     VALUES ($1,$2,$3,$4,$5,'todo',$6,$7,$8,$9,$10) RETURNING *`,
+    [name, project.brand_name, project.objective, project.industry, project.description, userId, partnerId, saasId, asPlatform(project.platform), projectCode]
   );
   await q(
     undefined,

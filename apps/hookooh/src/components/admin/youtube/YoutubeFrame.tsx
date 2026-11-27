@@ -151,10 +151,11 @@ function isWorkspace(pathname: string) {
   if (
     pathname === base
     || pathname.startsWith(`${base}/settings`)
-    || pathname === '/projects'
+    ||     pathname === '/projects'
     || pathname.startsWith('/projects/new')
+    || pathname.startsWith('/projects/')
     || pathname === `${base}/projects`
-    || pathname.startsWith(`${base}/projects/new`)
+    || pathname.startsWith(`${base}/projects/`)
     || pathname.startsWith(`${base}/performance`)
     || pathname.startsWith(`${base}/quick-analysis`)
     || pathname.startsWith(`${base}/quick-reports`)

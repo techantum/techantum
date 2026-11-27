@@ -16,6 +16,7 @@ const RANGES = [
   { id: '7', label: 'Last 7 days' },
   { id: '30', label: 'Last 30 days' },
   { id: '90', label: 'Last 90 days' },
+  { id: 'custom', label: 'Custom range' },
 ];
 
 function initials(name: string) {
@@ -38,6 +39,8 @@ export default function YoutubeActivityDashboard({
   const [home, setHome] = useState<Record<string, any> | null>(initialHome);
   const [firstName, setFirstName] = useState(initialFirstName);
   const [range, setRange] = useState('30');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(!initialHome);
 
@@ -69,16 +72,32 @@ export default function YoutubeActivityDashboard({
     (Array.isArray(home?.platforms) ? home.platforms : []).map((row: { id?: string; count?: number }) => [String(row.id || ''), Number(row.count || 0)]),
   );
   const team = home?.team || [];
-  const since = Date.now() - Number(range) * 86400000;
+  const rangeBounds = useMemo(() => {
+    if (range === 'custom') {
+      const from = customFrom ? new Date(`${customFrom}T00:00:00`).getTime() : 0;
+      const to = customTo ? new Date(`${customTo}T23:59:59`).getTime() : Date.now();
+      return { from: Number.isFinite(from) ? from : 0, to: Number.isFinite(to) ? to : Date.now() };
+    }
+    return { from: Date.now() - Number(range) * 86400000, to: Date.now() };
+  }, [range, customFrom, customTo]);
+
+  const inRange = (value?: string) => {
+    if (!value) return false;
+    const ts = new Date(value).getTime();
+    return Number.isFinite(ts) && ts >= rangeBounds.from && ts <= rangeBounds.to;
+  };
+
   const recent = useMemo(
-    () => projects.filter((row) => !row.updated_at || new Date(row.updated_at).getTime() >= since).slice(0, 6),
-    [projects, since],
+    () => projects.filter((row) => !row.updated_at || inRange(row.updated_at) || inRange(row.created_at)).slice(0, 6),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projects, rangeBounds.from, rangeBounds.to],
   );
 
   const todo = Number(stats.todoProjects || 0);
   const active = Number(stats.activeProjects || 0);
   const completed = Number(stats.completedProjects || 0);
   const total = Number(stats.totalProjects || todo + active + completed);
+  const newInRange = projects.filter((row) => inRange(row.created_at || row.updated_at)).length;
 
   const open = (project: HomeProject) => {
     rememberProject(project.id);
@@ -91,37 +110,43 @@ export default function YoutubeActivityDashboard({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-bricolage text-3xl font-bold tracking-tight text-slate-900">{greetingForHour()}, {firstName}</h1>
-        <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 shadow-sm">
-          <Icon name="CalendarDaysIcon" size={16} />
-          <select className="bg-transparent outline-none" value={range} onChange={(event) => setRange(event.target.value)}>
-            {RANGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 shadow-sm">
+            <Icon name="CalendarDaysIcon" size={16} />
+            <select className="bg-transparent outline-none" value={range} onChange={(event) => setRange(event.target.value)}>
+              {RANGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          {range === 'custom' ? (
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm">
+              <input type="date" className="bg-transparent outline-none" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} aria-label="From date" />
+              <span className="text-slate-300">–</span>
+              <input type="date" className="bg-transparent outline-none" value={customTo} onChange={(event) => setCustomTo(event.target.value)} aria-label="To date" />
+            </div>
+          ) : null}
+        </div>
       </div>
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { label: 'Total Projects', value: total, hint: `+${projects.filter((row) => new Date(row.updated_at).getTime() >= Date.now() - 30 * 86400000).length} this month`, icon: 'FolderIcon', tone: 'from-violet-50 to-white', iconBg: 'bg-violet-100 text-violet-600' },
-          { label: 'To Do', value: todo, hint: total ? `${Math.round((todo / total) * 100)}% of total` : '0% of total', icon: 'PlayCircleIcon', tone: 'from-sky-50 to-white', iconBg: 'bg-sky-100 text-sky-600' },
-          { label: 'In Progress', value: active, hint: total ? `${Math.round((active / total) * 100)}% of total` : '0% of total', icon: 'BoltIcon', tone: 'from-amber-50 to-white', iconBg: 'bg-amber-100 text-amber-600' },
-          { label: 'Completed', value: completed, hint: total ? `${Math.round((completed / total) * 100)}% of total` : '0% of total', icon: 'CheckCircleIcon', tone: 'from-emerald-50 to-white', iconBg: 'bg-emerald-100 text-emerald-600' },
+          { label: 'Total Projects', value: total, hint: `+${newInRange} this period`, icon: 'FolderIcon', card: 'bg-violet-50/80', iconBg: 'bg-violet-100 text-violet-600', href: '/projects' },
+          { label: 'To Do', value: todo, hint: total ? `${Math.round((todo / total) * 100)}% of total` : '0% of total', icon: 'PlayCircleIcon', card: 'bg-sky-50/80', iconBg: 'bg-sky-100 text-sky-600', href: '/projects?bucket=todo' },
+          { label: 'In Progress', value: active, hint: total ? `${Math.round((active / total) * 100)}% of total` : '0% of total', icon: 'BoltIcon', card: 'bg-amber-50/80', iconBg: 'bg-amber-100 text-amber-600', href: '/projects?bucket=active' },
+          { label: 'Completed', value: completed, hint: total ? `${Math.round((completed / total) * 100)}% of total` : '0% of total', icon: 'CheckCircleIcon', card: 'bg-emerald-50/80', iconBg: 'bg-emerald-100 text-emerald-600', href: '/projects?bucket=completed' },
         ].map((card) => (
-          <article key={card.label} className={`rounded-3xl border border-slate-100 bg-gradient-to-br ${card.tone} p-5 shadow-sm`}>
-            <div className="flex items-start justify-between">
-              <span className={`inline-flex h-11 w-11 items-center justify-center rounded-2xl ${card.iconBg}`}>
-                <Icon name={card.icon} size={20} />
-              </span>
-              <Icon name="ChevronRightIcon" size={16} className="text-slate-300" />
-            </div>
+          <Link key={card.label} href={card.href} className={`rounded-2xl border border-white/80 p-5 shadow-sm transition hover:shadow-md ${card.card}`}>
+            <span className={`inline-flex h-11 w-11 items-center justify-center rounded-2xl ${card.iconBg}`}>
+              <Icon name={card.icon} size={20} />
+            </span>
             <p className="mt-4 text-sm font-medium text-slate-500">{card.label}</p>
-            <p className="font-bricolage text-3xl font-bold text-slate-900">{card.value}</p>
+            <p className="mt-1 font-bricolage text-3xl font-bold tracking-tight text-slate-900">{card.value}</p>
             <p className="mt-1 text-xs text-slate-400">{card.hint}</p>
-          </article>
+          </Link>
         ))}
       </div>
 
-      <section className="rounded-3xl border border-slate-100 bg-white p-5 shadow-sm">
+      <section className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
         <h2 className="font-bricolage text-lg font-semibold text-slate-900">Available platforms</h2>
         <p className="mt-1 text-sm text-slate-500">Research YouTube, Facebook, Instagram, and LinkedIn from here.</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -129,10 +154,16 @@ export default function YoutubeActivityDashboard({
             const copy = PLATFORM_COPY[id];
             const count = platformCounts.get(id) ?? projects.filter((row) => (row.platform || 'youtube') === id).length;
             return (
-              <Link key={id} href={`/${id}`} className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4 hover:border-violet-200 hover:bg-white">
-                <PlatformLogo platform={id} className="h-9 w-9" />
-                <p className="mt-3 font-semibold text-slate-900">{copy.label}</p>
-                <p className="mt-1 text-xs text-slate-500">{count} {count === 1 ? 'project' : 'projects'}</p>
+              <Link
+                key={id}
+                href={`/projects?platform=${id}`}
+                className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm transition hover:border-violet-200 hover:shadow-md"
+              >
+                <PlatformLogo platform={id} className="h-10 w-10" />
+                <p className="mt-4 font-semibold text-slate-900">{copy.label}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {count} {count === 1 ? 'project' : 'projects'}
+                </p>
               </Link>
             );
           })}
@@ -141,30 +172,57 @@ export default function YoutubeActivityDashboard({
 
       <div className="grid gap-3 lg:grid-cols-3">
         {[
-          { href: `${base}/quick-analysis`, title: 'Quick Analysis', copy: 'Pick a platform, add video or post URLs, and compare them without a full project.', icon: 'BoltIcon', tint: 'bg-rose-50 text-rose-500' },
-          { href: `${base}/quick-reports`, title: 'Quick Report', copy: 'Pick a platform, add video or post URLs, and download a comparison report.', icon: 'DocumentChartBarIcon', tint: 'bg-sky-50 text-sky-600' },
-          { href: '/projects/new', title: 'New Project', copy: 'Create a research project to analyse your own channel.', icon: 'PlusIcon', tint: 'bg-violet-50 text-violet-600', hide: !manage },
-        ].filter((item) => !item.hide).map((item) => (
-          <Link key={item.title} href={item.href} className="flex items-center justify-between gap-3 rounded-3xl border border-slate-100 bg-white p-5 shadow-sm hover:border-violet-200">
-            <span className="flex min-w-0 items-start gap-3">
-              <span className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${item.tint}`}>
-                <Icon name={item.icon} size={18} />
+          {
+            href: `${base}/quick-analysis`,
+            title: 'Quick Analysis',
+            copy: 'Pick a platform, add video or post URLs, and compare them without a full project.',
+            icon: 'BoltIcon',
+            tint: 'bg-rose-50 text-rose-500',
+          },
+          {
+            href: `${base}/quick-reports`,
+            title: 'Quick Report',
+            copy: 'Pick a platform, add video or post URLs, and download a comparison report.',
+            icon: 'DocumentTextIcon',
+            tint: 'bg-sky-50 text-sky-600',
+          },
+          {
+            href: '/projects/new',
+            title: 'New Project',
+            copy: 'Create a research project to analyse your own channel.',
+            icon: 'PlusIcon',
+            tint: 'bg-violet-50 text-violet-600',
+            hide: !manage,
+          },
+        ]
+          .filter((item) => !item.hide)
+          .map((item) => (
+            <Link
+              key={item.title}
+              href={item.href}
+              className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm transition hover:border-violet-200 hover:shadow-md"
+            >
+              <span className="flex min-w-0 items-start gap-3">
+                <span className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${item.tint}`}>
+                  <Icon name={item.icon} size={18} />
+                </span>
+                <span>
+                  <span className="block font-bricolage text-lg font-semibold text-slate-900">{item.title}</span>
+                  <span className="mt-1 block text-sm leading-relaxed text-slate-500">{item.copy}</span>
+                </span>
               </span>
-              <span>
-                <span className="block font-bricolage text-lg font-semibold text-slate-900">{item.title}</span>
-                <span className="mt-1 block text-sm text-slate-500">{item.copy}</span>
-              </span>
-            </span>
-            <Icon name="ChevronRightIcon" size={18} className="text-slate-300" />
-          </Link>
-        ))}
+              <Icon name="ChevronRightIcon" size={18} className="shrink-0 text-slate-300" />
+            </Link>
+          ))}
       </div>
 
       <div className="grid gap-3 xl:grid-cols-[1.45fr_0.9fr]">
-        <section className="overflow-hidden rounded-3xl border border-slate-100 bg-white shadow-sm">
+        <section className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm">
           <div className="flex items-center justify-between px-5 py-4">
             <h2 className="font-bricolage text-lg font-semibold text-slate-900">Recent Projects</h2>
-            <Link href="/projects" className="text-sm font-semibold text-violet-600">View all projects</Link>
+            <Link href="/projects" className="text-sm font-semibold text-violet-600 hover:text-violet-700">
+              View all projects
+            </Link>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[560px] text-sm">
@@ -172,19 +230,22 @@ export default function YoutubeActivityDashboard({
                 <tr className="text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                   <th className="px-5 py-2">Project name</th>
                   <th className="px-5 py-2">Platform</th>
-                  <th className="px-5 py-2">Channels</th>
-                  <th className="px-5 py-2">Videos</th>
+                  <th className="px-5 py-2">Industry</th>
                   <th className="px-5 py-2">Status</th>
-                  <th className="px-5 py-2">Actions</th>
+                  <th className="px-5 py-2">Updated</th>
+                  <th className="px-5 py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {recent.map((project) => (
                   <tr key={project.id} className="border-t border-slate-50">
                     <td className="px-5 py-3">
-                      <button type="button" className="flex items-center gap-2 text-left font-semibold text-slate-800" onClick={() => open(project)}>
+                      <button type="button" className="flex items-center gap-2 text-left font-semibold text-slate-800" onClick={() => router.push(`/projects/${project.id}`)}>
                         <ChannelStack project={project} />
-                        <span className="truncate">{project.name}</span>
+                        <span>
+                          <span className="block truncate">{project.name}</span>
+                          <span className="block text-[11px] font-normal text-slate-400">{project.project_code || ''}</span>
+                        </span>
                       </button>
                     </td>
                     <td className="px-5 py-3">
@@ -193,11 +254,11 @@ export default function YoutubeActivityDashboard({
                         {platformCopy(project.platform).label}
                       </span>
                     </td>
-                    <td className="px-5 py-3">{1 + Number(project.competitor_count || 0)}</td>
-                    <td className="px-5 py-3">{project.video_count}</td>
+                    <td className="px-5 py-3 text-slate-600">{project.industry || '—'}</td>
                     <td className="px-5 py-3"><ProjectStatusBadge status={project.status} /></td>
-                    <td className="px-5 py-3">
-                      <button type="button" className="font-semibold text-violet-600" onClick={() => open(project)}>View</button>
+                    <td className="px-5 py-3 text-slate-500">{project.updated_at ? new Date(project.updated_at).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : '—'}</td>
+                    <td className="px-5 py-3 text-right">
+                      <button type="button" className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-100" onClick={() => open(project)}>Research</button>
                     </td>
                   </tr>
                 ))}
@@ -209,14 +270,18 @@ export default function YoutubeActivityDashboard({
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-3xl border border-slate-100 bg-white shadow-sm">
-          <div className="flex items-center justify-between px-5 py-4">
+        <section className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm">
+          <div className="flex items-center justify-between gap-2 px-5 py-4">
             <h2 className="inline-flex items-center gap-2 font-bricolage text-lg font-semibold text-slate-900">
               <Icon name="UserGroupIcon" size={18} className="text-violet-500" /> Team Members
             </h2>
-            <div className="flex items-center gap-2">
-              <Link href="/team" className="text-sm font-semibold text-violet-600">View all</Link>
-              <Link href="/team" className="btn-primary btn-sm">+ Create Team</Link>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Link href="/team" className="text-sm font-semibold text-violet-600 hover:text-violet-700">
+                View all
+              </Link>
+              <Link href="/team" className="inline-flex items-center rounded-full bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-violet-500">
+                + Create Team
+              </Link>
             </div>
           </div>
           <ul>

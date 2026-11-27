@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import AdminAlert from '@/components/admin/AdminAlert';
-import { rememberProject, useYoutubePageBase, yt, metric } from '@/components/admin/youtube/YoutubeFrame';
+import { rememberProject, yt, metric } from '@/components/admin/youtube/YoutubeFrame';
 import { partnerBtnPrimary, partnerBtnSecondary, partnerInput } from '@/components/partner/PartnerUi';
 import Icon from '@/components/ui/AppIcon';
 import FieldHint from '@/components/ui/FieldHint';
@@ -17,15 +17,29 @@ import { PlatformLogo } from '@/components/marketing/BrandIcons';
 import { PLATFORM_COPY, RESEARCH_PLATFORMS, asPlatform, platformCopy, researchOpenHref, type ResearchPlatform } from '@/lib/research/platforms';
 import PageSearchField, { pageInputFor } from '@/components/admin/youtube/PageSearchField';
 
+type ChannelHit = {
+  youtubeChannelId: string;
+  channelName?: string | null;
+  channelHandle?: string | null;
+  channelUrl?: string | null;
+  thumbnailUrl?: string | null;
+  subscriberCount?: number | null;
+  manual?: boolean;
+};
+
 const INDUSTRIES = [
-  'Fitness',
+  'Advertising',
   'Beauty',
   'Education',
   'Entertainment',
   'Finance',
+  'Fitness',
   'Food',
+  'Food & Beverage',
   'Gaming',
   'Health',
+  'Healthcare',
+  'IT / Telecom',
   'Marketing',
   'Music',
   'News',
@@ -125,17 +139,49 @@ function CreateHero({ platform }: { platform: ResearchPlatform }) {
 
 export default function ProjectCreateWizard() {
   const router = useRouter();
-  const base = useYoutubePageBase();
+  const searchParams = useSearchParams();
+  const presetPlatform = asPlatform(searchParams.get('platform') || 'youtube');
+  const fromProjectId = searchParams.get('from') || '';
+  const presetName = searchParams.get('name') || '';
+  const platformLocked = Boolean(fromProjectId && searchParams.get('platform'));
   const [step, setStep] = useState(1);
-  const [platform, setPlatform] = useState<ResearchPlatform>('youtube');
-  const [form, setForm] = useState({ name: '', objective: '', brand_name: '', industry: '' });
+  const [platform, setPlatform] = useState<ResearchPlatform>(presetPlatform);
+  const [existingId, setExistingId] = useState(fromProjectId);
+  const [form, setForm] = useState({ name: presetName, objective: '', brand_name: '', industry: '' });
   const [channelInput, setChannelInput] = useState('');
-  const [preview, setPreview] = useState<Record<string, any> | null>(null);
+  const [pageLink, setPageLink] = useState('');
+  const [entryMode, setEntryMode] = useState<'search' | 'link'>('search');
+  const [preview, setPreview] = useState<ChannelHit | null>(null);
+  const [relationship, setRelationship] = useState<'own' | 'competitor'>('own');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'create' | ''>('');
-  const [confirming, setConfirming] = useState(false);
-  const [created, setCreated] = useState<{ id: string; name: string; channel?: string } | null>(null);
+  const [created, setCreated] = useState<{ id: string; name: string; channel?: string; code?: string } | null>(null);
+  const creating = useRef(false);
   const overlay = useProcess();
+
+  useEffect(() => {
+    setPlatform(presetPlatform);
+  }, [presetPlatform]);
+
+  useEffect(() => {
+    if (!fromProjectId) return;
+    let cancelled = false;
+    yt(`projects/${fromProjectId}`)
+      .then((body) => {
+        if (cancelled) return;
+        setExistingId(body.id);
+        setForm({
+          name: body.name || presetName || '',
+          objective: body.objective || '',
+          brand_name: body.brand_name || '',
+          industry: body.industry || '',
+        });
+        if (!searchParams.get('platform') && body.platform) setPlatform(asPlatform(body.platform));
+        rememberProject(body.id);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [fromProjectId, presetName, searchParams]);
 
   const set = (key: string, value: string) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -145,12 +191,15 @@ export default function ProjectCreateWizard() {
       setError(requiredMessage('project name'));
       return;
     }
-    if (!form.objective.trim()) {
-      setError(requiredMessage('research objective'));
-      return;
-    }
     if (form.brand_name.trim() && nameError(form.brand_name, 'brand name')) {
       setError(nameError(form.brand_name, 'brand name'));
+      return;
+    }
+    if (platformLocked) {
+      setPreview(null);
+      setChannelInput('');
+      setPageLink('');
+      setStep(3);
       return;
     }
     setStep(2);
@@ -167,34 +216,84 @@ export default function ProjectCreateWizard() {
     setError('');
     setPreview(null);
     setChannelInput('');
+    setPageLink('');
     setStep(3);
   };
 
-  const create = async () => {
-    if (!preview) {
-      setError(`Select your own ${copy.label} ${copy.entity} before creating the project.`);
-      setConfirming(false);
+  const resolveLink = async () => {
+    const input = pageLink.trim();
+    if (!input) {
+      setError(`Paste a ${copy.label} ${copy.entity} URL or handle.`);
       return;
     }
+    setError('');
+    try {
+      const body = await yt(`channels/search?platform=${encodeURIComponent(platform)}&q=${encodeURIComponent(input)}`);
+      const hit = Array.isArray(body.rows) ? body.rows[0] as ChannelHit : null;
+      if (!hit) {
+        setPreview({
+          youtubeChannelId: input,
+          channelName: input.replace(/^https?:\/\//, '').slice(0, 80),
+          channelHandle: input.startsWith('@') ? input : null,
+          channelUrl: input.startsWith('http') ? input : null,
+          thumbnailUrl: null,
+          subscriberCount: null,
+          manual: true,
+        });
+        return;
+      }
+      setPreview(hit);
+    } catch (err) {
+      setPreview({
+        youtubeChannelId: input,
+        channelName: input.replace(/^https?:\/\//, '').slice(0, 80),
+        channelHandle: null,
+        channelUrl: input.startsWith('http') ? input : null,
+        thumbnailUrl: null,
+        subscriberCount: null,
+        manual: true,
+      });
+      setError(err instanceof Error ? err.message : `Could not resolve ${copy.entity}. You can still save this reference.`);
+    }
+  };
+
+  const create = async () => {
+    if (creating.current || busy === 'create') return;
+    creating.current = true;
     setBusy('create');
     setError('');
     try {
-      await overlay.run('Creating project…', async () => {
-        const saved = await yt('projects', {
-          method: 'POST',
-          body: JSON.stringify({ ...form, status: 'active', platform }),
-        });
+      await overlay.run(existingId ? 'Saving project…' : 'Creating project…', async () => {
+        const saved = existingId
+          ? await yt(`projects/${existingId}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ ...form, platform }),
+            })
+          : await yt('projects', {
+              method: 'POST',
+              body: JSON.stringify({ ...form, status: 'todo', platform }),
+            });
         rememberProject(saved.id);
-        await yt(`projects/${saved.id}/channels`, {
-          method: 'POST',
-          body: JSON.stringify({ input: pageInputFor(preview), relationship: 'own', page: preview }),
+        if (preview) {
+          await yt(`projects/${saved.id}/channels`, {
+            method: 'POST',
+            body: JSON.stringify({
+              input: pageInputFor(preview) || pageLink.trim() || channelInput.trim(),
+              relationship,
+              page: preview.manual ? undefined : preview,
+            }),
+          }).catch(() => undefined);
+        }
+        setCreated({
+          id: saved.id,
+          name: saved.name || form.name,
+          channel: preview?.channelName || undefined,
+          code: saved.project_code || undefined,
         });
-        setConfirming(false);
-        setCreated({ id: saved.id, name: saved.name || form.name, channel: preview.channelName });
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the project');
-      setConfirming(false);
+      creating.current = false;
     } finally {
       setBusy('');
     }
@@ -227,27 +326,39 @@ export default function ProjectCreateWizard() {
           {step === 1 ? (
             <div className="space-y-5">
               <div className="flex items-start gap-3">
-                <FieldIcon name="PencilSquareIcon" itemKey="profile" />
+                <FieldIcon name="BriefcaseIcon" itemKey="profile" />
                 <h2 className="inline-flex items-center font-semibold text-slate-900">
                   Project Details
-                  <FieldHint text="Give a clear name and objective for your research." />
+                  <FieldHint text="Give a clear name for your research project." />
                 </h2>
               </div>
 
               <label className="block text-sm font-medium text-slate-700">
                 Project Name <span className="text-rose-500">*</span>
-                <FieldHint text="Enter a short project name so you can find this research later." />
                 <span className="relative mt-1.5 block">
-                  <Icon name="RectangleStackIcon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Icon name="BriefcaseIcon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input className={`${partnerInput} pl-9`} value={form.name} placeholder={enterPlaceholder('project name')} onChange={(event) => set('name', event.target.value)} />
                 </span>
               </label>
 
               <label className="block text-sm font-medium text-slate-700">
-                Research Objective <span className="text-rose-500">*</span>
-                <FieldHint text="Say what you want to learn from this research, in up to 300 characters." />
+                Industry
+                <span className="relative mt-1.5 block">
+                  <Icon name="BriefcaseIcon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <select className={`${partnerInput} pl-9`} value={form.industry} onChange={(event) => set('industry', event.target.value)}>
+                    <option value="">Select industry</option>
+                    {INDUSTRIES.map((item) => (
+                      <option key={item} value={item}>{item}</option>
+                    ))}
+                  </select>
+                </span>
+              </label>
+
+              <label className="block text-sm font-medium text-slate-700">
+                Research Objective
+                <FieldHint text="Optional — what you want to learn from this research." />
                 <textarea
-                  className={`${partnerInput} mt-1.5 min-h-[7rem] resize-none`}
+                  className={`${partnerInput} mt-1.5 min-h-[6rem] resize-none`}
                   maxLength={300}
                   value={form.objective}
                   placeholder={enterPlaceholder('research objective')}
@@ -256,33 +367,18 @@ export default function ProjectCreateWizard() {
                 <span className="mt-1 block text-right text-xs text-slate-400">{form.objective.length}/300</span>
               </label>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block text-sm font-medium text-slate-700">
-                  Client / Brand Name
-                  <FieldHint text="Letters, spaces, hyphens or apostrophes only." />
-                  <span className="relative mt-1.5 block">
-                    <Icon name="BuildingOffice2Icon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input className={`${partnerInput} pl-9`} value={form.brand_name} placeholder={enterPlaceholder('brand name')} onChange={(event) => set('brand_name', event.target.value)} />
-                  </span>
-                </label>
-                <label className="block text-sm font-medium text-slate-700">
-                  Industry
-                  <span className="relative mt-1.5 block">
-                    <Icon name="BriefcaseIcon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <select className={`${partnerInput} pl-9`} value={form.industry} onChange={(event) => set('industry', event.target.value)}>
-                      <option value="">Select industry</option>
-                      {INDUSTRIES.map((item) => (
-                        <option key={item} value={item}>{item}</option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
-              </div>
+              <label className="block text-sm font-medium text-slate-700">
+                Client / Brand Name
+                <span className="relative mt-1.5 block">
+                  <Icon name="BuildingOffice2Icon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input className={`${partnerInput} pl-9`} value={form.brand_name} placeholder={enterPlaceholder('brand name')} onChange={(event) => set('brand_name', event.target.value)} />
+                </span>
+              </label>
 
               <div className="flex justify-end gap-2 pt-2">
-                <Link href={base} className={partnerBtnSecondary}>Cancel</Link>
+                <Link href="/projects" className={partnerBtnSecondary}>Cancel</Link>
                 <button type="button" className={partnerBtnPrimary} onClick={goChannels}>
-                  Next: Platform →
+                  {platformLocked ? 'Next: Add channel →' : 'Next: Platform →'}
                 </button>
               </div>
             </div>
@@ -292,7 +388,7 @@ export default function ProjectCreateWizard() {
                 <FieldIcon name="Squares2X2Icon" itemKey="features" />
                 <h2 className="inline-flex items-center font-semibold text-slate-900">
                   Platform
-                  <FieldHint text="One research project is for a single platform. Create another project to research a second network." />
+                  <FieldHint text="One research project is for a single platform." />
                 </h2>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -325,27 +421,90 @@ export default function ProjectCreateWizard() {
               <div className="flex items-start gap-3">
                 <FieldIcon name="PlayCircleIcon" itemKey="youtube" />
                 <h2 className="inline-flex items-center font-semibold text-slate-900">
-                  {copy.ownLabel}
-                  <FieldHint text={copy.hint} />
+                  Add Social Media Handles
+                  <FieldHint text={`Optional — attach your own or a competitor ${copy.entity} now, or skip and add later from Research.`} />
                 </h2>
               </div>
 
-              <label className="block text-sm font-medium text-slate-700">
-                {copy.ownLabel} <span className="text-rose-500">*</span>
-                <span className="mt-1.5 block">
-                  <PageSearchField
-                    platform={platform}
-                    value={channelInput}
-                    selected={preview}
-                    onQuery={(next) => { setChannelInput(next); setPreview(null); setError(''); }}
-                    onSelect={(hit) => {
-                      setPreview(hit);
-                      setChannelInput(hit.channelName || hit.channelHandle || hit.youtubeChannelId);
-                      setError('');
-                    }}
-                  />
-                </span>
-              </label>
+              <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-1">
+                <button
+                  type="button"
+                  className={`rounded-full px-4 py-1.5 text-sm font-semibold ${entryMode === 'search' ? 'bg-violet-600 text-white' : 'text-slate-500'}`}
+                  onClick={() => { setEntryMode('search'); setError(''); }}
+                >
+                  Search & Select
+                </button>
+                <button
+                  type="button"
+                  className={`rounded-full px-4 py-1.5 text-sm font-semibold ${entryMode === 'link' ? 'bg-violet-600 text-white' : 'text-slate-500'}`}
+                  onClick={() => { setEntryMode('link'); setError(''); }}
+                >
+                  Add Page Link
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {RESEARCH_PLATFORMS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => { setPlatform(asPlatform(id)); setPreview(null); setChannelInput(''); setPageLink(''); }}
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${platform === id ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200 text-slate-500'}`}
+                  >
+                    <PlatformLogo platform={id} className="h-4 w-4" />
+                    {PLATFORM_COPY[id].label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${relationship === 'own' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                  onClick={() => setRelationship('own')}
+                >
+                  Own account
+                </button>
+                <button
+                  type="button"
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${relationship === 'competitor' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                  onClick={() => setRelationship('competitor')}
+                >
+                  Competitor
+                </button>
+              </div>
+
+              {entryMode === 'search' ? (
+                <label className="block text-sm font-medium text-slate-700">
+                  Search {copy.entity}
+                  <span className="mt-1.5 block">
+                    <PageSearchField
+                      platform={platform}
+                      value={channelInput}
+                      selected={preview}
+                      onQuery={(next) => { setChannelInput(next); setPreview(null); setError(''); }}
+                      onSelect={(hit) => {
+                        setPreview(hit);
+                        setChannelInput(hit.channelName || hit.channelHandle || hit.youtubeChannelId);
+                        setError('');
+                      }}
+                    />
+                  </span>
+                </label>
+              ) : (
+                <label className="block text-sm font-medium text-slate-700">
+                  {copy.label} {copy.entity} URL or handle
+                  <span className="mt-1.5 flex gap-2">
+                    <input
+                      className={`${partnerInput} flex-1`}
+                      value={pageLink}
+                      placeholder={`https://… or @handle`}
+                      onChange={(event) => { setPageLink(event.target.value); setPreview(null); }}
+                    />
+                    <button type="button" className={partnerBtnSecondary} onClick={() => void resolveLink()}>Resolve</button>
+                  </span>
+                </label>
+              )}
 
               {preview ? (
                 <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-violet-100 bg-violet-50/70 px-4 py-3">
@@ -362,26 +521,37 @@ export default function ProjectCreateWizard() {
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold text-slate-900">{preview.channelName}</p>
                     <p className="text-sm text-slate-500">
-                      {preview.channelHandle ? `@${String(preview.channelHandle).replace(/^@/, '')}` : preview.youtubeChannelId} · {metric(preview.subscriberCount)} {copy.entity === 'page' ? 'followers' : 'subscribers'}
+                      {preview.channelHandle ? `@${String(preview.channelHandle).replace(/^@/, '')}` : preview.youtubeChannelId}
+                      {preview.subscriberCount != null ? ` · ${metric(preview.subscriberCount)} ${copy.entity === 'page' ? 'followers' : 'subscribers'}` : ''}
+                      {preview.manual ? ' · Manual reference' : ''}
                     </p>
-                    <p className="mt-0.5 text-xs font-semibold uppercase tracking-wide text-violet-600">Own {copy.entity}</p>
+                    <p className="mt-0.5 text-xs font-semibold uppercase tracking-wide text-violet-600">
+                      {relationship === 'own' ? `Own ${copy.entity}` : 'Competitor'}
+                    </p>
                   </div>
+                  <button type="button" className="text-xs font-semibold text-slate-500 hover:text-rose-600" onClick={() => setPreview(null)}>Remove</button>
                 </div>
               ) : (
                 <p className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-sm text-slate-500">
-                  Type a {copy.entity} name, select it from the list, then create. Competitors are added after the project exists.
+                  Optional. You can create the project now and add {copy.entityPlural} later from the Research workspace.
                 </p>
               )}
 
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" className={partnerBtnSecondary} onClick={() => { setError(''); setStep(2); }}>Back</button>
                 <button
                   type="button"
-                  className={partnerBtnPrimary}
-                  disabled={!preview}
-                  onClick={() => { setError(''); setConfirming(true); }}
+                  className={partnerBtnSecondary}
+                  onClick={() => { setError(''); setStep(platformLocked ? 1 : 2); }}
                 >
-                  Create project
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center justify-center rounded-full bg-[#7C3AED] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#6D28D9] disabled:opacity-50"
+                  disabled={busy === 'create'}
+                  onClick={() => void create()}
+                >
+                  {busy === 'create' ? 'Saving…' : 'Create →'}
                 </button>
               </div>
             </div>
@@ -391,26 +561,6 @@ export default function ProjectCreateWizard() {
         <CreateHero platform={platform} />
       </div>
 
-      {confirming ? (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <span className="mb-3 inline-flex">
-              <NavIcon name="CheckCircleIcon" itemKey="select" className="h-11 w-11 rounded-2xl" size={22} />
-            </span>
-            <h2 className="font-bricolage text-xl font-semibold text-slate-900">Create this project?</h2>
-            <p className="mt-2 text-sm text-slate-500">
-              <span className="font-semibold text-slate-800">{form.name}</span> will be created as a {copy.label} project, with <span className="font-semibold text-slate-800">{preview?.channelName}</span> as your own {copy.entity}. Competitors are not added here.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" className={partnerBtnSecondary} disabled={busy === 'create'} onClick={() => setConfirming(false)}>Cancel</button>
-              <button type="button" className={partnerBtnPrimary} disabled={busy === 'create'} onClick={() => void create()}>
-                {busy === 'create' ? 'Creating…' : 'Yes, create'}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       {created ? (
         <div className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]" role="status">
           <div className="w-full max-w-md rounded-3xl bg-white p-8 text-center shadow-2xl">
@@ -419,7 +569,8 @@ export default function ProjectCreateWizard() {
             </span>
             <h2 className="font-bricolage text-2xl font-semibold text-slate-900">Project created</h2>
             <p className="mt-2 text-sm text-slate-500">
-              {created.name} is ready. {created.channel ? `${created.channel} is connected as your own ${copy.entity}.` : `Open Research to add competitors and fetch ${copy.contentPlural}.`}
+              {created.name}{created.code ? ` (${created.code})` : ''} is ready.
+              {created.channel ? ` ${created.channel} was linked.` : ` Open Research to add competitors and fetch ${copy.contentPlural}.`}
             </p>
             <button
               type="button"

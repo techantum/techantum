@@ -1025,11 +1025,42 @@ export async function updateAiAction(projectId: string, actionId: string, body: 
   return rows[0];
 }
 
+function presentResearchReport(row: Record<string, any>) {
+  const videoCount = Number(row.video_count || 0);
+  const channelCount = Number(row.channel_count || 0);
+  const analysisMode = String(row.payload?.analysis_mode || row.analysis_mode || '');
+  const mode =
+    analysisMode === 'channel_wise' || analysisMode === 'channels'
+      ? 'channel_wise'
+      : analysisMode === 'specific_video' || analysisMode === 'videos' || videoCount > 0
+        ? 'specific_video'
+        : channelCount > 1
+          ? 'channel_wise'
+          : 'specific_video';
+  const platform = String(row.payload?.platform || row.platform || 'youtube');
+  return {
+    ...row,
+    platform,
+    analysis_mode: mode,
+    analysis_type_label: mode === 'channel_wise' ? 'Channel-wise' : 'Specific Video',
+    items_label:
+      mode === 'channel_wise'
+        ? `${Math.max(channelCount, 1)} Channel${Math.max(channelCount, 1) === 1 ? '' : 's'}`
+        : `${Math.max(videoCount, 1)} Video${Math.max(videoCount, 1) === 1 ? '' : 's'}`,
+    subtitle: mode === 'channel_wise'
+      ? `Channel Analysis • ${Math.max(channelCount, 1)} channels`
+      : `Video Analysis • ${Math.max(videoCount, 1)} videos`,
+    project_name: row.project_name || null,
+    project_code: row.project_code || null,
+  };
+}
+
 export async function listResearchReports(projectId: string) {
   await assertYoutubeProject(projectId);
   const { rows } = await q(
     undefined,
-    `SELECT r.id, r.project_id, r.analysis_id, r.name, r.report_type, r.status, r.generated_by, r.generated_at, r.archived_at,
+    `SELECT r.id, r.project_id, r.analysis_id, r.name, r.report_type, r.status, r.generated_by, r.generated_at, r.archived_at, r.payload,
+            p.name AS project_name, p.project_code, p.platform,
             COALESCE(jsonb_array_length(r.payload->'evidence'->'videos'), 0)::int AS video_count,
             COALESCE((
               SELECT COUNT(DISTINCT COALESCE(item->>'channel_id', item->>'channel_name'))::int
@@ -1037,13 +1068,76 @@ export async function listResearchReports(projectId: string) {
             ), 0) AS channel_count,
             COALESCE(NULLIF(r.payload->'analysis'->>'name', ''), a.name) AS analysis_name
      FROM youtube_research_reports r
+     JOIN youtube_research_projects p ON p.id = r.project_id
      LEFT JOIN youtube_ai_analyses a ON a.id = r.analysis_id
      WHERE r.project_id=$1
      ORDER BY r.generated_at DESC
-     LIMIT 80`,
+     LIMIT 120`,
     [projectId]
   );
-  return rows;
+  return rows.map(presentResearchReport);
+}
+
+export async function listAccountResearchReports(params: {
+  q?: string;
+  projectId?: string;
+  platform?: string;
+  reportType?: string;
+  days?: number;
+} = {}) {
+  const saasId = currentSaasAccountId();
+  const partnerId = currentYoutubePartnerId();
+  const values: unknown[] = [];
+  const where = [`r.status <> 'archived'`];
+  if (saasId) {
+    values.push(saasId);
+    where.push(`p.saas_account_id=$${values.length}`);
+  } else if (partnerId) {
+    values.push(partnerId);
+    where.push(`p.partner_id=$${values.length}`);
+    where.push('p.saas_account_id IS NULL');
+  } else {
+    where.push('p.partner_id IS NULL AND p.saas_account_id IS NULL');
+  }
+  if (params.projectId) {
+    values.push(params.projectId);
+    where.push(`r.project_id=$${values.length}`);
+  }
+  if (params.platform && params.platform !== 'all') {
+    values.push(params.platform);
+    where.push(`COALESCE(r.payload->>'platform', p.platform) = $${values.length}`);
+  }
+  if (params.reportType && params.reportType !== 'all') {
+    values.push(params.reportType);
+    where.push(`r.report_type=$${values.length}`);
+  }
+  if (params.days && params.days > 0) {
+    values.push(params.days);
+    where.push(`r.generated_at >= NOW() - ($${values.length}::text || ' days')::interval`);
+  }
+  if (params.q?.trim()) {
+    values.push(`%${params.q.trim()}%`);
+    where.push(`(r.name ILIKE $${values.length} OR p.name ILIKE $${values.length} OR p.project_code ILIKE $${values.length} OR COALESCE(a.name,'') ILIKE $${values.length})`);
+  }
+  const { rows } = await q(
+    undefined,
+    `SELECT r.id, r.project_id, r.analysis_id, r.name, r.report_type, r.status, r.generated_by, r.generated_at, r.archived_at, r.payload,
+            p.name AS project_name, p.project_code, p.platform,
+            COALESCE(jsonb_array_length(r.payload->'evidence'->'videos'), 0)::int AS video_count,
+            COALESCE((
+              SELECT COUNT(DISTINCT COALESCE(item->>'channel_id', item->>'channel_name'))::int
+              FROM jsonb_array_elements(COALESCE(r.payload->'evidence'->'videos', '[]'::jsonb)) item
+            ), 0) AS channel_count,
+            COALESCE(NULLIF(r.payload->'analysis'->>'name', ''), a.name) AS analysis_name
+     FROM youtube_research_reports r
+     JOIN youtube_research_projects p ON p.id = r.project_id
+     LEFT JOIN youtube_ai_analyses a ON a.id = r.analysis_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY r.generated_at DESC
+     LIMIT 200`,
+    values
+  );
+  return rows.map(presentResearchReport);
 }
 
 export async function createResearchReport(projectId: string, body: Record<string, unknown>, userId: string) {
@@ -1064,10 +1158,19 @@ export async function createResearchReport(projectId: string, body: Record<strin
     });
     const videos = listed.rows.map((row) => compactVideo(row as Record<string, any>, channels));
     if (!videos.length) throw new FinanceValidationError('Select videos that belong to this project.');
-    const name = cleanText(body.name, 120) || `Selected videos · ${videos.length} · ${new Date().toISOString().slice(0, 10)}`;
+    const { rows: projectRows } = await q<{ platform: string | null }>(
+      undefined,
+      `SELECT platform FROM youtube_research_projects WHERE id=$1`,
+      [projectId]
+    );
+    const platform = String(body.platform || projectRows[0]?.platform || 'youtube');
+    const analysisMode = String(body.analysis_mode || body.analysisMode || 'specific_video');
+    const name = cleanText(body.name, 120) || `Video Analysis Report · ${videos.length} · ${new Date().toISOString().slice(0, 10)}`;
     const payload = {
       reportType,
       mode: 'selected_snapshot',
+      analysis_mode: analysisMode,
+      platform,
       workspace: String(body.workspace || ''),
       analysis: null,
       evidence: { videos },
@@ -1084,9 +1187,18 @@ export async function createResearchReport(projectId: string, body: Record<strin
   }
   if (!analysisId) throw new FinanceValidationError('Select videos on Research, or choose a saved comparison, before creating a report.');
   const analysis = await getAiAnalysis(projectId, analysisId);
+  const { rows: projectRows } = await q<{ platform: string | null }>(
+    undefined,
+    `SELECT platform FROM youtube_research_projects WHERE id=$1`,
+    [projectId]
+  );
+  const platform = String(body.platform || projectRows[0]?.platform || 'youtube');
+  const analysisMode = String(body.analysis_mode || body.analysisMode || 'specific_video');
   const name = cleanText(body.name, 120) || `${REPORT_TYPES.find((item) => item.id === reportType)?.label} · ${new Date().toISOString().slice(0, 10)}`;
   const payload = {
     reportType,
+    platform,
+    analysis_mode: analysisMode,
     analysis: {
       id: analysis.id,
       name: analysis.name,

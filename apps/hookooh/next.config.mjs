@@ -38,6 +38,9 @@ const nextConfig = {
       { source: '/user', destination: '/home' },
       { source: '/projects', destination: '/youtube/projects' },
       { source: '/projects/:path*', destination: '/youtube/projects/:path*' },
+      { source: '/research/new', destination: '/youtube/research/new' },
+      { source: '/research/reports', destination: '/youtube/research/reports' },
+      { source: '/research/:path*', destination: '/youtube/research/:path*' },
       ...platforms.flatMap((platform) => [
         { source: `/${platform}/posts`, destination: '/youtube/videos' },
         { source: `/${platform}`, destination: '/youtube' },

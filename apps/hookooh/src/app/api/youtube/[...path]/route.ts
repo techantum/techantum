@@ -47,6 +47,7 @@ import {
   listAiAnalyses,
   listQuickAnalyses,
   listQuickReports,
+  listAccountResearchReports,
   listResearchReports,
   updateAiAction,
 } from '@/lib/youtube/ai-research';
@@ -390,7 +391,20 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
     if (path[0] === 'projects' && path[1] && path[2] === 'research-reports') {
       const auth = await gate('youtube_research.view');
       if ('error' in auth && auth.error) return auth.error;
-      return NextResponse.json(await listResearchReports(path[1]));
+      return NextResponse.json({ rows: await listResearchReports(path[1]) });
+    }
+    if (path[0] === 'research-reports') {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json({
+        rows: await listAccountResearchReports({
+          q: url.searchParams.get('q') || '',
+          projectId: url.searchParams.get('projectId') || '',
+          platform: url.searchParams.get('platform') || '',
+          reportType: url.searchParams.get('reportType') || '',
+          days: Number(url.searchParams.get('days') || 0) || undefined,
+        }),
+      });
     }
     if (path[0] === 'projects' && path[1]) {
       const auth = await gate('youtube_research.view');
@@ -405,6 +419,9 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
         q: url.searchParams.get('q') || '',
         status: url.searchParams.get('status') || (bucket ? '' : 'active'),
         bucket,
+        industry: url.searchParams.get('industry') || '',
+        platform: url.searchParams.get('platform') || '',
+        sort: url.searchParams.get('sort') || 'updated_desc',
         page: Number(url.searchParams.get('page') || 1),
         pageSize: Number(url.searchParams.get('pageSize') || 20),
       }));
