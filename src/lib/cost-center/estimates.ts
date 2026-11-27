@@ -108,14 +108,11 @@ export async function getEstimate(id: string): Promise<Estimate> {
 }
 
 async function resolveEmployeeMeta(employeeId?: string | null) {
-  if (!employeeId) return { designation: null as string | null, name: null as string | null };
-  const { rows } = await q<{ full_name: string; designation: string | null }>(
-    undefined,
-    `SELECT full_name, designation FROM finance_employees WHERE id = $1`,
-    [employeeId]
-  );
-  if (!rows[0]) throw new FinanceValidationError('Employee not found in HR');
-  return { designation: rows[0].designation, name: rows[0].full_name };
+  if (!employeeId) return { designation: null as string | null, name: null as string | null, hourly: null as number | null };
+  const { employeeHourlyCost } = await import('./rates');
+  const meta = await employeeHourlyCost(employeeId);
+  if (!meta) throw new FinanceValidationError('Employee not found in HR');
+  return { designation: meta.designation, name: meta.full_name, hourly: meta.hourly_cost || null };
 }
 
 function normalizeResources(raw: unknown[]): EstimateResource[] {
@@ -148,8 +145,11 @@ async function hydrateResourceCosts(resources: EstimateResource[]) {
     if (resource.employee_id) {
       const meta = await resolveEmployeeMeta(resource.employee_id);
       designation = designation || meta.designation;
+      if (!resource.cost_overridden && meta.hourly && meta.hourly > 0) {
+        hourly = meta.hourly;
+      }
     }
-    if (!resource.cost_overridden) {
+    if (!resource.cost_overridden && (!resource.employee_id || !hourly)) {
       const rate = await getRoleRate(resource.role_key);
       if (rate) hourly = num(rate.hourly_cost, hourly);
     }

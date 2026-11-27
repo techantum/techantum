@@ -14,7 +14,7 @@ const accentStyles = {
   amber: { bg: 'bg-amber-50/80', icon: 'bg-amber-100 text-amber-600' },
   blue: { bg: 'bg-sky-50/80', icon: 'bg-sky-100 text-sky-600' },
   green: { bg: 'bg-emerald-50/80', icon: 'bg-emerald-100 text-emerald-600' },
-  violet: { bg: 'bg-white', icon: 'bg-slate-100 text-slate-600' },
+  violet: { bg: 'bg-white', icon: 'bg-secondary/10 text-secondary' },
   rose: { bg: 'bg-rose-50/80', icon: 'bg-rose-100 text-rose-600' },
 };
 

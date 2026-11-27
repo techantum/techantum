@@ -18,7 +18,7 @@ import {
   overheadSnapshot,
   saveOperationalCost,
 } from '@/lib/cost-center/operational';
-import { deleteRoleRate, listRoleRates, saveRoleRate } from '@/lib/cost-center/rates';
+import { deleteRoleRate, listRoleRatesWithHr, saveRoleRate, syncRoleRatesFromHr } from '@/lib/cost-center/rates';
 import { buildCostCenterReport, exportCostCenterReport, type CostCenterReportType } from '@/lib/cost-center/reports';
 import { getSettings, updateSettings } from '@/lib/cost-center/settings';
 import type { EstimateStatus } from '@/lib/cost-center/types';
@@ -57,7 +57,7 @@ export async function GET(request: Request, context: { params: Promise<{ path?: 
       return NextResponse.json(await overheadSnapshot());
     }
     if (a === 'rates') {
-      return NextResponse.json({ rows: await listRoleRates(url.searchParams.get('active') === '1') });
+      return NextResponse.json(await listRoleRatesWithHr(url.searchParams.get('active') === '1'));
     }
     if (a === 'operational-costs') {
       return NextResponse.json({
@@ -116,6 +116,9 @@ export async function POST(request: Request, context: { params: Promise<{ path?:
 
     if (a === 'settings') {
       return NextResponse.json(await updateSettings(body, userId));
+    }
+    if (a === 'rates' && b === 'sync-from-hr') {
+      return NextResponse.json(await syncRoleRatesFromHr(userId));
     }
     if (a === 'rates' && !b) {
       return NextResponse.json(await saveRoleRate(body, userId));

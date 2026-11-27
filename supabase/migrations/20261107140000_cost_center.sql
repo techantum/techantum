@@ -61,17 +61,7 @@ CREATE TABLE IF NOT EXISTS public.cost_center_role_rates (
   updated_by UUID
 );
 
-INSERT INTO public.cost_center_role_rates (role_key, role_label, hourly_cost, sort_order) VALUES
-  ('project_lead', 'Project Lead', 1500, 10),
-  ('sr_developer', 'Sr Developer', 1200, 20),
-  ('developer', 'Developer', 900, 30),
-  ('jr_developer', 'Jr Developer', 600, 40),
-  ('qa', 'QA', 700, 50),
-  ('ui_ux', 'UI/UX', 800, 60),
-  ('devops', 'DevOps', 1000, 70),
-  ('account_manager', 'Account Manager', 1100, 80),
-  ('other', 'Other', 750, 90)
-ON CONFLICT (role_key) DO NOTHING;
+-- Role rates are populated from live HR designations (Sync from HR). No static seed roles.
 
 -- Monthly operational overhead items
 CREATE TABLE IF NOT EXISTS public.cost_center_operational_costs (

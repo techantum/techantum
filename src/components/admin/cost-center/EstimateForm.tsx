@@ -5,9 +5,21 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import AdminAlert from '@/components/admin/AdminAlert';
 import AdminButton from '@/components/admin/AdminButton';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import { CcShell, Field, Panel, Td, Th, inputClass, money, pct, CcBadge } from './ui';
-import { DEFAULT_ROLES, STATUS_LABELS } from '@/lib/cost-center/types';
+import Icon from '@/components/ui/AppIcon';
+import {
+  CcBadge,
+  CcBreadcrumb,
+  CcShell,
+  Field,
+  Panel,
+  SummaryRow,
+  Td,
+  Th,
+  inputClass,
+  money,
+  pct,
+} from './ui';
+import { STATUS_LABELS } from '@/lib/cost-center/types';
 
 type Lookups = {
   clients: { id: string; name: string; client_code?: string }[];
@@ -86,13 +98,7 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-export default function EstimateForm({
-  estimateId,
-  mode = 'edit',
-}: {
-  estimateId?: string;
-  mode?: 'edit' | 'calculator';
-}) {
+export default function EstimateForm({ estimateId }: { estimateId?: string }) {
   const router = useRouter();
   const [lookups, setLookups] = useState<Lookups | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -135,8 +141,8 @@ export default function EstimateForm({
           status: body.status || 'draft',
           resources: (body.resources || []).map((r: Record<string, unknown>) => ({
             key: String(r.id || uid()),
-            role_key: String(r.role_key || 'other'),
-            role_label: String(r.role_label || 'Other'),
+            role_key: String(r.role_key || ''),
+            role_label: String(r.role_label || ''),
             employee_id: r.employee_id ? String(r.employee_id) : '',
             designation: r.designation ? String(r.designation) : '',
             hourly_cost: String(r.hourly_cost ?? 0),
@@ -169,7 +175,7 @@ export default function EstimateForm({
   }, [lookups, form.client_id]);
 
   const payload = () => ({
-    estimate_name: form.estimate_name || (mode === 'calculator' ? 'Calculator preview' : ''),
+    estimate_name: form.estimate_name || '',
     client_id: form.client_id || null,
     project_id: form.project_id || null,
     project_type: form.project_type || null,
@@ -247,18 +253,22 @@ export default function EstimateForm({
   };
 
   const addResource = () => {
-    const role = lookups?.roles?.[0] || DEFAULT_ROLES[2];
+    const role = lookups?.roles?.[0];
+    if (!role) {
+      setError('No HR roles with designation and CTC are available. Open Resource Rates and Sync from HR.');
+      return;
+    }
     setForm((prev) => ({
       ...prev,
       resources: [
         ...prev.resources,
         {
           key: uid(),
-          role_key: 'role_key' in role ? role.role_key : 'developer',
-          role_label: 'role_label' in role ? role.role_label : 'Developer',
+          role_key: role.role_key,
+          role_label: role.role_label,
           employee_id: '',
           designation: '',
-          hourly_cost: 'hourly_cost' in role ? String(role.hourly_cost) : '900',
+          hourly_cost: String(role.hourly_cost),
           cost_overridden: false,
           planned_hours: '0',
           allocation_pct: '100',
@@ -316,42 +326,52 @@ export default function EstimateForm({
     router.refresh();
   };
 
-  const title =
-    mode === 'calculator' ? 'Cost Calculator' : estimateId ? 'Edit Estimate' : 'New Estimate';
+  const title = estimateId ? 'Edit Estimate' : 'New Estimate';
+  const scopeLen = form.scope_summary.length;
 
   return (
     <CcShell>
-      <AdminPageHeader
-        title={title}
-        backHref={mode === 'calculator' ? '/admin/cost-center' : '/admin/cost-center/estimates'}
-        action={
-          mode === 'calculator' ? (
-            <AdminButton onClick={() => save('draft')} disabled={saving}>
-              Save as Estimate
-            </AdminButton>
-          ) : (
-            <div className="flex gap-2">
-              <AdminButton variant="secondary" onClick={() => save()} disabled={saving}>
-                Save
-              </AdminButton>
-              <AdminButton onClick={() => save(form.status === 'draft' ? 'estimated' : form.status)} disabled={saving}>
-                {saving ? 'Saving…' : 'Save & Recalculate'}
-              </AdminButton>
-            </div>
-          )
-        }
+      <CcBreadcrumb
+        items={[
+          { label: 'Cost Center', href: '/admin/cost-center' },
+          { label: 'Estimates', href: '/admin/cost-center/estimates' },
+          { label: title },
+        ]}
       />
+
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h1 className="font-bricolage text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/admin/cost-center/estimates" className="btn-secondary">
+            Back
+          </Link>
+          <AdminButton variant="secondary" onClick={() => save('draft')} disabled={saving}>
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="DocumentArrowDownIcon" size={16} />
+              Save as Draft
+            </span>
+          </AdminButton>
+          <AdminButton variant="primary" onClick={() => save(form.status === 'draft' ? 'estimated' : form.status)} disabled={saving}>
+            {saving ? 'Saving…' : 'Save & Recalculate'}
+          </AdminButton>
+        </div>
+      </div>
 
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
 
-      <div className="grid gap-4 xl:grid-cols-[1.6fr_1fr]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(300px,0.9fr)]">
         <div className="space-y-4">
-          <Panel title="Project / Opportunity">
-            <div className="grid gap-3 p-4 md:grid-cols-2">
-              <Field label="Estimate Name">
-                <input className={inputClass} value={form.estimate_name} onChange={(e) => setField('estimate_name', e.target.value)} />
+          <Panel step={1} title="Project / Opportunity Details">
+            <div className="grid gap-3.5 p-4 md:grid-cols-2">
+              <Field label="Estimate Name" icon="DocumentTextIcon" required>
+                <input
+                  className={inputClass}
+                  value={form.estimate_name}
+                  onChange={(e) => setField('estimate_name', e.target.value)}
+                  placeholder="e.g. Corporate Website Redesign"
+                />
               </Field>
-              <Field label="Status">
+              <Field label="Status" icon="FlagIcon">
                 <select className={inputClass} value={form.status} onChange={(e) => setField('status', e.target.value)}>
                   {Object.entries(STATUS_LABELS).map(([value, label]) => (
                     <option key={value} value={value}>
@@ -360,7 +380,7 @@ export default function EstimateForm({
                   ))}
                 </select>
               </Field>
-              <Field label="Client (Client Master)">
+              <Field label="Client (Client Master)" icon="UserGroupIcon">
                 <select
                   className={inputClass}
                   value={form.client_id}
@@ -377,7 +397,7 @@ export default function EstimateForm({
                   ))}
                 </select>
               </Field>
-              <Field label="Project (Project Management)">
+              <Field label="Project (Project Management)" icon="FolderIcon">
                 <select className={inputClass} value={form.project_id} onChange={(e) => setField('project_id', e.target.value)}>
                   <option value="">Optional / opportunity</option>
                   {projects.map((p) => (
@@ -388,12 +408,13 @@ export default function EstimateForm({
                   ))}
                 </select>
               </Field>
-              <Field label="Project Type">
+              <Field label="Project Type" icon="TagIcon">
                 <input
                   className={inputClass}
                   list="cc-project-types"
                   value={form.project_type}
                   onChange={(e) => setField('project_type', e.target.value)}
+                  placeholder="Select or type"
                 />
                 <datalist id="cc-project-types">
                   {(lookups?.projectTypes || []).map((t) => (
@@ -401,7 +422,7 @@ export default function EstimateForm({
                   ))}
                 </datalist>
               </Field>
-              <Field label="Complexity">
+              <Field label="Complexity" icon="AdjustmentsHorizontalIcon">
                 <select className={inputClass} value={form.complexity} onChange={(e) => setField('complexity', e.target.value)}>
                   <option value="simple">Simple</option>
                   <option value="medium">Medium</option>
@@ -410,20 +431,22 @@ export default function EstimateForm({
                 </select>
               </Field>
               <div className="md:col-span-2">
-                <Field label="Scope Summary">
+                <Field label="Scope Summary" icon="Bars3BottomLeftIcon" hint={`${Math.min(scopeLen, 500)}/500`}>
                   <textarea
-                    className={`${inputClass} min-h-[90px]`}
+                    className={`${inputClass} min-h-[120px]`}
+                    maxLength={500}
                     value={form.scope_summary}
-                    onChange={(e) => setField('scope_summary', e.target.value)}
+                    onChange={(e) => setField('scope_summary', e.target.value.slice(0, 500))}
+                    placeholder="Describe the opportunity and delivery scope…"
                   />
                 </Field>
               </div>
             </div>
           </Panel>
 
-          <Panel title="Scope Inputs">
-            <div className="grid gap-3 p-4 md:grid-cols-3">
-              <Field label="Modules">
+          <Panel step={2} title="Scope Inputs">
+            <div className="grid gap-3.5 p-4 md:grid-cols-3">
+              <Field label="Modules" icon="Squares2X2Icon">
                 <input
                   type="number"
                   min={0}
@@ -432,7 +455,7 @@ export default function EstimateForm({
                   onChange={(e) => setField('modules_count', e.target.value)}
                 />
               </Field>
-              <Field label="Screens">
+              <Field label="Screens" icon="ComputerDesktopIcon">
                 <input
                   type="number"
                   min={0}
@@ -441,7 +464,7 @@ export default function EstimateForm({
                   onChange={(e) => setField('screens_count', e.target.value)}
                 />
               </Field>
-              <Field label="APIs">
+              <Field label="APIs / Integrations" icon="PuzzlePieceIcon">
                 <input
                   type="number"
                   min={0}
@@ -450,7 +473,7 @@ export default function EstimateForm({
                   onChange={(e) => setField('apis_count', e.target.value)}
                 />
               </Field>
-              <Field label="Adjusted Hours (manual override)">
+              <Field label="Adjusted Hours (Manual Override)" icon="ClockIcon">
                 <input
                   type="number"
                   min={0}
@@ -460,8 +483,8 @@ export default function EstimateForm({
                   onChange={(e) => setField('adjusted_hours', e.target.value)}
                 />
               </Field>
-              <Field label="Use adjusted as final hours">
-                <label className="flex items-center gap-2 pt-2 text-sm text-slate-700">
+              <Field label="Override">
+                <label className="flex h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 text-sm text-slate-700">
                   <input
                     type="checkbox"
                     checked={form.hours_override}
@@ -470,53 +493,46 @@ export default function EstimateForm({
                   Override system estimate
                 </label>
               </Field>
-              <Field label="Notes">
+              <Field label="Notes" icon="PencilSquareIcon">
                 <input className={inputClass} value={form.notes} onChange={(e) => setField('notes', e.target.value)} />
               </Field>
             </div>
           </Panel>
 
           <Panel
+            step={3}
             title="Team Allocation"
             action={
-              <button type="button" className="text-sm font-medium text-secondary" onClick={addResource}>
-                + Add role / resource
+              <button type="button" className="text-sm font-semibold text-secondary hover:underline" onClick={addResource}>
+                + Add Role / Resource
               </button>
             }
           >
             <table className="min-w-full">
               <thead>
                 <tr>
-                  <Th>Role</Th>
+                  <Th>Role / Resource</Th>
                   <Th>Employee (HR)</Th>
                   <Th>Designation</Th>
-                  <Th>Hourly</Th>
+                  <Th>Hourly Rate</Th>
                   <Th>Hours</Th>
                   <Th>Alloc %</Th>
-                  <Th></Th>
+                  <Th>Actions</Th>
                 </tr>
               </thead>
               <tbody>
                 {form.resources.length === 0 ? (
                   <tr>
-                    <Td className="text-slate-400">No resources assigned yet</Td>
-                    <Td>—</Td>
-                    <Td>—</Td>
-                    <Td>—</Td>
-                    <Td>—</Td>
-                    <Td>—</Td>
-                    <Td>—</Td>
+                    <td colSpan={7} className="border-b border-slate-100 px-3 py-8 text-center text-sm text-slate-500">
+                      No resources assigned yet. Add a role from live HR designations.
+                    </td>
                   </tr>
                 ) : (
                   form.resources.map((row) => (
                     <tr key={row.key}>
                       <Td>
-                        <select
-                          className={inputClass}
-                          value={row.role_key}
-                          onChange={(e) => onRoleChange(row.key, e.target.value)}
-                        >
-                          {(lookups?.roles || DEFAULT_ROLES).map((r) => (
+                        <select className={inputClass} value={row.role_key} onChange={(e) => onRoleChange(row.key, e.target.value)}>
+                          {(lookups?.roles || []).map((r) => (
                             <option key={r.role_key} value={r.role_key}>
                               {r.role_label}
                             </option>
@@ -524,11 +540,7 @@ export default function EstimateForm({
                         </select>
                       </Td>
                       <Td>
-                        <select
-                          className={inputClass}
-                          value={row.employee_id}
-                          onChange={(e) => onEmployeeChange(row.key, e.target.value)}
-                        >
+                        <select className={inputClass} value={row.employee_id} onChange={(e) => onEmployeeChange(row.key, e.target.value)}>
                           <option value="">Role only</option>
                           {(lookups?.employees || []).map((e) => (
                             <option key={e.id} value={e.id}>
@@ -549,9 +561,7 @@ export default function EstimateForm({
                           type="number"
                           className={inputClass}
                           value={row.hourly_cost}
-                          onChange={(e) =>
-                            updateResource(row.key, { hourly_cost: e.target.value, cost_overridden: true })
-                          }
+                          onChange={(e) => updateResource(row.key, { hourly_cost: e.target.value, cost_overridden: true })}
                         />
                       </Td>
                       <Td>
@@ -571,8 +581,13 @@ export default function EstimateForm({
                         />
                       </Td>
                       <Td>
-                        <button type="button" className="text-xs text-rose-600" onClick={() => removeResource(row.key)}>
-                          Remove
+                        <button
+                          type="button"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          onClick={() => removeResource(row.key)}
+                          title="Remove"
+                        >
+                          <Icon name="TrashIcon" size={16} />
                         </button>
                       </Td>
                     </tr>
@@ -583,64 +598,54 @@ export default function EstimateForm({
           </Panel>
         </div>
 
-        <div className="space-y-4">
+        <div className="xl:sticky xl:top-4 xl:self-start">
           <Panel title="Cost Summary">
-            <div className="space-y-3 p-4">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Status</span>
-                <CcBadge value={form.status} />
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">System hours</span>
-                <span className="font-semibold">{preview?.system_estimated_hours?.toFixed?.(2) ?? '—'}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Final approved hours</span>
-                <span className="font-semibold">{preview?.final_approved_hours?.toFixed?.(2) ?? '—'}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Resource cost</span>
-                <span className="font-semibold">{money(preview?.resource_cost)}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Ops / hour</span>
-                <span className="font-semibold">{money(preview?.operational_cost_per_hour)}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Project ops cost</span>
-                <span className="font-semibold">{money(preview?.project_operational_cost)}</span>
-              </div>
-              <Field label="Additional cost">
-                <input
-                  type="number"
-                  className={inputClass}
-                  value={form.additional_cost}
-                  onChange={(e) => setField('additional_cost', e.target.value)}
-                />
+            <div className="space-y-3.5 p-4">
+              <SummaryRow label="Status" value={<CcBadge value={form.status} />} />
+              <SummaryRow label="System Hours" value={preview?.system_estimated_hours?.toFixed?.(2) ?? '—'} />
+              <SummaryRow label="Final Approved Hours" value={preview?.final_approved_hours?.toFixed?.(2) ?? '—'} />
+              <SummaryRow label="Resource Cost" value={money(preview?.resource_cost)} />
+              <SummaryRow label="Ops / Hour" value={money(preview?.operational_cost_per_hour)} />
+              <SummaryRow label="Project Ops Cost" value={money(preview?.project_operational_cost)} />
+
+              <Field label="Additional Cost">
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
+                  <input
+                    type="number"
+                    className={`${inputClass} pl-7`}
+                    value={form.additional_cost}
+                    onChange={(e) => setField('additional_cost', e.target.value)}
+                  />
+                </div>
               </Field>
-              <div className="rounded-2xl bg-slate-900 px-4 py-3 text-white">
-                <p className="text-[11px] uppercase tracking-wider text-slate-300">Total internal cost</p>
-                <p className="mt-1 text-2xl font-semibold">{money(preview?.total_internal_cost)}</p>
+
+              <div className="rounded-2xl bg-secondary px-4 py-3.5 text-white shadow-sm">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-white/80">Total Internal Cost</p>
+                <p className="mt-1 text-2xl font-bold">{money(preview?.total_internal_cost)}</p>
               </div>
-              <Field label="Proposed client price">
-                <input
-                  type="number"
-                  className={inputClass}
-                  value={form.proposed_client_price}
-                  onChange={(e) => setField('proposed_client_price', e.target.value)}
-                />
+
+              <Field label="Proposed Client Price" required>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
+                  <input
+                    type="number"
+                    className={`${inputClass} pl-7`}
+                    value={form.proposed_client_price}
+                    onChange={(e) => setField('proposed_client_price', e.target.value)}
+                  />
+                </div>
               </Field>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Expected profit</span>
-                <span className="font-semibold text-emerald-700">{money(preview?.expected_profit)}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-slate-500">Profit margin</span>
-                <span className="font-semibold">{pct(preview?.profit_margin_pct)}</span>
-              </div>
-              <button type="button" className="btn-secondary w-full" onClick={() => refreshPreview()}>
-                Recalculate now
-              </button>
+
+              <SummaryRow
+                label="Expected Profit"
+                value={<span className="font-semibold text-emerald-600">{money(preview?.expected_profit)}</span>}
+              />
+              <SummaryRow label="Profit Margin" value={pct(preview?.profit_margin_pct)} />
+
+              <AdminButton variant="primary" className="w-full" onClick={() => refreshPreview()}>
+                Recalculate Now
+              </AdminButton>
               {estimateId ? (
                 <Link href={`/admin/cost-center/estimates/${estimateId}`} className="btn-secondary block w-full text-center">
                   View estimate

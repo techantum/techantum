@@ -1,5 +1,5 @@
 import { q } from '@/lib/finance/db';
-import { listRoleRates } from './rates';
+import { listActiveHrRoleRates } from './rates';
 import { getSettings } from './settings';
 import { overheadSnapshot } from './operational';
 
@@ -27,7 +27,7 @@ export async function costCenterLookups() {
        WHERE status = 'active'
        ORDER BY full_name`
     ),
-    listRoleRates(true),
+    listActiveHrRoleRates(),
     getSettings(),
     overheadSnapshot(),
     q(

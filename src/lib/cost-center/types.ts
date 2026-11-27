@@ -4,31 +4,8 @@ export type EstimateStatus = (typeof ESTIMATE_STATUSES)[number];
 export const COMPLEXITIES = ['simple', 'medium', 'complex', 'enterprise'] as const;
 export type Complexity = (typeof COMPLEXITIES)[number];
 
-export const OPS_CATEGORIES = [
-  'office_rent',
-  'electricity',
-  'internet',
-  'software',
-  'cloud_hosting',
-  'admin',
-  'hr',
-  'utilities',
-  'marketing',
-  'other',
-] as const;
+export const OPS_CATEGORIES = ['per_seat', 'ai_tools', 'subscriptions', 'others'] as const;
 export type OpsCategory = (typeof OPS_CATEGORIES)[number];
-
-export const DEFAULT_ROLES = [
-  { role_key: 'project_lead', role_label: 'Project Lead' },
-  { role_key: 'sr_developer', role_label: 'Sr Developer' },
-  { role_key: 'developer', role_label: 'Developer' },
-  { role_key: 'jr_developer', role_label: 'Jr Developer' },
-  { role_key: 'qa', role_label: 'QA' },
-  { role_key: 'ui_ux', role_label: 'UI/UX' },
-  { role_key: 'devops', role_label: 'DevOps' },
-  { role_key: 'account_manager', role_label: 'Account Manager' },
-  { role_key: 'other', role_label: 'Other' },
-] as const;
 
 export type CostCenterSettings = {
   id: number;
@@ -56,6 +33,11 @@ export type RoleRate = {
   hourly_cost: string;
   active: boolean;
   sort_order: number;
+  source?: 'hr' | 'manual';
+  employee_count?: number;
+  avg_annual_ctc?: string | number;
+  min_hourly_cost?: string | number;
+  max_hourly_cost?: string | number;
 };
 
 export type OperationalCost = {
@@ -121,6 +103,11 @@ export type Estimate = {
 };
 
 export const OPS_CATEGORY_LABELS: Record<string, string> = {
+  per_seat: 'Per Seat',
+  ai_tools: 'AI Tools',
+  subscriptions: 'Subscriptions',
+  others: 'Others',
+  // legacy labels kept for older rows until remapped
   office_rent: 'Office Rent',
   electricity: 'Electricity',
   internet: 'Internet',
@@ -130,7 +117,7 @@ export const OPS_CATEGORY_LABELS: Record<string, string> = {
   hr: 'HR Cost',
   utilities: 'Utilities',
   marketing: 'Marketing Overhead',
-  other: 'Other',
+  other: 'Others',
 };
 
 export const STATUS_LABELS: Record<string, string> = {

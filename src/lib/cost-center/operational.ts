@@ -5,6 +5,10 @@ import { getSettings } from './settings';
 import { operationalCostPerHour, productiveHoursPerMonth } from './calculate';
 import { OPS_CATEGORIES, type OperationalCost } from './types';
 
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 export async function listOperationalCosts(activeOnly = false): Promise<OperationalCost[]> {
   const { rows } = await q<OperationalCost>(
     undefined,
@@ -25,24 +29,120 @@ export async function monthlyOperationalTotal(activeOnly = true): Promise<number
   return Number(rows[0]?.total || 0);
 }
 
+/** Active HR payroll as monthly cost (SUM annual_ctc / 12). */
+export async function monthlyResourceSalaries(): Promise<{
+  monthly_salaries: number;
+  employee_count: number;
+  total_annual_ctc: number;
+}> {
+  const { rows } = await q<{ employee_count: string; total_annual_ctc: string }>(
+    undefined,
+    `SELECT
+       COUNT(*)::text AS employee_count,
+       COALESCE(SUM(annual_ctc), 0)::text AS total_annual_ctc
+     FROM finance_employees
+     WHERE status = 'active'
+       AND annual_ctc IS NOT NULL
+       AND annual_ctc > 0`
+  );
+  const totalAnnual = Number(rows[0]?.total_annual_ctc || 0);
+  const employeeCount = Number(rows[0]?.employee_count || 0);
+  return {
+    employee_count: employeeCount,
+    total_annual_ctc: totalAnnual,
+    monthly_salaries: round2(totalAnnual / 12),
+  };
+}
+
+/**
+ * Other finance expenses for the current calendar month (excludes salary_entry-linked rows
+ * so payroll is not double-counted with HR CTC).
+ */
+export async function monthlyOtherExpenses(): Promise<{
+  monthly_other_expenses: number;
+  expense_count: number;
+  month: string;
+}> {
+  const { rows } = await q<{ expense_count: string; total: string; month: string }>(
+    undefined,
+    `SELECT
+       to_char(date_trunc('month', CURRENT_DATE), 'YYYY-MM') AS month,
+       COUNT(*)::text AS expense_count,
+       COALESCE(SUM(total_amount), 0)::text AS total
+     FROM finance_expenses
+     WHERE status = 'recorded'
+       AND salary_entry_id IS NULL
+       AND expense_date >= date_trunc('month', CURRENT_DATE)
+       AND expense_date < date_trunc('month', CURRENT_DATE) + INTERVAL '1 month'`
+  );
+  return {
+    month: rows[0]?.month || '',
+    expense_count: Number(rows[0]?.expense_count || 0),
+    monthly_other_expenses: round2(Number(rows[0]?.total || 0)),
+  };
+}
+
+export async function monthlyOpsByCategory(): Promise<Record<string, number>> {
+  const { rows } = await q<{ category: string; total: string }>(
+    undefined,
+    `SELECT category, COALESCE(SUM(monthly_amount),0)::text AS total
+     FROM cost_center_operational_costs
+     WHERE active = TRUE
+     GROUP BY category`
+  );
+  const out: Record<string, number> = {
+    per_seat: 0,
+    ai_tools: 0,
+    subscriptions: 0,
+    others: 0,
+  };
+  for (const row of rows) {
+    out[row.category] = Number(row.total) || 0;
+  }
+  return out;
+}
+
+/**
+ * Monthly overhead = operational costs (per seat + AI tools + subscriptions + others)
+ * + resource salaries (HR CTC / 12) + other finance expenses (non-salary).
+ * Ops cost / hour = monthly overhead ÷ productive hours.
+ */
 export async function overheadSnapshot() {
   const settings = await getSettings();
-  const monthly = await monthlyOperationalTotal(true);
+  const [opsMonthly, byCategory, salaries, otherExpenses] = await Promise.all([
+    monthlyOperationalTotal(true),
+    monthlyOpsByCategory(),
+    monthlyResourceSalaries(),
+    monthlyOtherExpenses(),
+  ]);
+
+  const monthlyOverhead = round2(opsMonthly + salaries.monthly_salaries + otherExpenses.monthly_other_expenses);
   const productive = productiveHoursPerMonth(settings);
-  const perHour = operationalCostPerHour(monthly, settings);
+  const perHour = operationalCostPerHour(monthlyOverhead, settings);
+
   return {
     settings,
-    monthly_operational_cost: monthly,
+    by_category: byCategory,
+    monthly_ops_items: opsMonthly,
+    monthly_resource_salaries: salaries.monthly_salaries,
+    resource_employee_count: salaries.employee_count,
+    total_annual_ctc: salaries.total_annual_ctc,
+    monthly_other_expenses: otherExpenses.monthly_other_expenses,
+    other_expense_count: otherExpenses.expense_count,
+    other_expenses_month: otherExpenses.month,
+    monthly_operational_cost: monthlyOverhead,
+    monthly_overhead: monthlyOverhead,
     productive_hours_per_month: productive,
     operational_cost_per_hour: perHour,
-    formula: settings.overhead_formula,
+    formula:
+      '(ops: per_seat + ai_tools + subscriptions + others) + HR salaries/12 + other expenses ÷ productive hours',
   };
 }
 
 export async function saveOperationalCost(input: Record<string, unknown>, userId: string, id?: string) {
   const costName = String(input.cost_name || '').trim();
   const amount = Number(input.monthly_amount);
-  const category = String(input.category || 'other');
+  const category = String(input.category || 'others');
   if (!costName) throw new FinanceValidationError('Cost name is required');
   if (!Number.isFinite(amount) || amount < 0) throw new FinanceValidationError('Invalid monthly amount');
   if (!OPS_CATEGORIES.includes(category as (typeof OPS_CATEGORIES)[number])) {

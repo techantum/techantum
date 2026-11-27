@@ -218,11 +218,10 @@ export const ADMIN_NAV: AdminNavItem[] = [
   {
     id: 'cost-center',
     label: 'Cost Center',
-    icon: 'CalculatorIcon',
+    icon: 'ChartPieIcon',
     children: [
       { href: '/admin/cost-center', label: 'Dashboard', icon: 'ChartBarSquareIcon', exact: true },
       { href: '/admin/cost-center/estimates', label: 'Estimates', icon: 'ClipboardDocumentListIcon' },
-      { href: '/admin/cost-center/calculator', label: 'Cost Calculator', icon: 'CalculatorIcon' },
       { href: '/admin/cost-center/resource-rates', label: 'Resource Rates', icon: 'CurrencyRupeeIcon' },
       { href: '/admin/cost-center/operational-costs', label: 'Operational Costs', icon: 'BuildingOffice2Icon' },
       { href: '/admin/cost-center/reports', label: 'Reports', icon: 'DocumentChartBarIcon' },

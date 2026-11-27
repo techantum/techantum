@@ -1,7 +1,7 @@
 import { q } from '@/lib/finance/db';
 import { buildWorkbook } from '@/lib/finance/excel';
-import { listOperationalCosts, monthlyOperationalTotal, overheadSnapshot } from './operational';
-import { listRoleRates } from './rates';
+import { listOperationalCosts, overheadSnapshot } from './operational';
+import { listActiveHrRoleRates } from './rates';
 
 export type CostCenterReportType =
   | 'project_cost'
@@ -80,7 +80,7 @@ export async function buildCostCenterReport(type: CostCenterReportType) {
   }
 
   if (type === 'role_cost') {
-    const rates = await listRoleRates(false);
+    const rates = await listActiveHrRoleRates();
     const { rows: usage } = await q(
       undefined,
       `SELECT r.role_key, r.role_label,
@@ -126,12 +126,15 @@ export async function buildCostCenterReport(type: CostCenterReportType) {
 
   const costs = await listOperationalCosts(false);
   const overhead = await overheadSnapshot();
-  const monthly = await monthlyOperationalTotal(true);
   return {
     type,
     title: 'Operational Cost Report',
     meta: {
-      monthly_operational_cost: monthly,
+      monthly_ops_items: overhead.monthly_ops_items,
+      monthly_resource_salaries: overhead.monthly_resource_salaries,
+      monthly_other_expenses: overhead.monthly_other_expenses,
+      monthly_operational_cost: overhead.monthly_overhead,
+      monthly_overhead: overhead.monthly_overhead,
       productive_hours_per_month: overhead.productive_hours_per_month,
       operational_cost_per_hour: overhead.operational_cost_per_hour,
       formula: overhead.formula,
