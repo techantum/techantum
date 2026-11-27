@@ -14,8 +14,8 @@ const NAV = [
   { href: '/portal/wa/messages', label: 'Messages', icon: 'ChatBubbleLeftRightIcon' },
   { href: '/portal/wa/inbox', label: 'Inbox', icon: 'InboxIcon' },
   { href: '/portal/wa/analytics', label: 'Analytics', icon: 'ChartBarIcon' },
+  { href: '/portal/wa/contacts', label: 'Contacts', icon: 'UsersIcon' },
   { href: '/portal/wa/settings', label: 'Settings', icon: 'AdjustmentsHorizontalIcon' },
-  { href: '/portal/wa/support', label: 'Support', icon: 'LifebuoyIcon' },
 ];
 
 export default function PortalWorkspace({ children }: { children: React.ReactNode }) {

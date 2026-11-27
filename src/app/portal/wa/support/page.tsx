@@ -1,7 +1,12 @@
 'use client';
 
-import ResourcePage, { cellStatus, cellWhen } from '@/components/admin/wa-provider/ResourcePage';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 
-export default function PortalSupportPage() {
-  return <ResourcePage bare title="Support" description="Ask Techantum for help with your WhatsApp account." endpoint="/api/portal/wa/support" columns={['Subject', 'Category', 'Status', 'Created']} render={(row) => [String(row.subject || ''), String(row.category || ''), cellStatus(row.status), cellWhen(row.created_at)]} />;
+export default function Page() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/portal/wa');
+  }, [router]);
+  return null;
 }

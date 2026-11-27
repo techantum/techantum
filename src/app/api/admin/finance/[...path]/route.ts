@@ -31,6 +31,21 @@ import {
   persistInvoicePdf,
   updateDraftInvoice,
 } from '@/lib/finance/invoices';
+import {
+  convertQuotationToInvoice,
+  createQuotation,
+  duplicateQuotation,
+  finalizeQuotation,
+  getQuotation,
+  listQuotations,
+  persistQuotationPdf,
+  prefillFromEstimate,
+  quotationPdfFilename,
+  setQuotationStatus,
+  updateDraftQuotation,
+} from '@/lib/finance/quotations';
+import { quotationShareToken } from '@/lib/finance/quotation-pdf';
+import { getQuotationSettings, updateQuotationSettings } from '@/lib/finance/quotation-settings';
 import { financeErrorResponse, fileResponse, streamFileResponse } from '@/lib/finance/http';
 import {
   listExpenseCategories,
@@ -169,6 +184,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ path: strin
       return streamFileResponse(absoluteFinancePath(stored), path[2], 'application/octet-stream');
     }
     if (path[0] === 'settings') return NextResponse.json(await getFinanceSettings());
+    if (path[0] === 'quotation-settings') return NextResponse.json(await getQuotationSettings());
     if (path[0] === 'currencies') return NextResponse.json(await listFinanceCurrencies());
     if (path[0] === 'clients' && path[1]) return NextResponse.json(await getFinanceClientDetail(path[1]));
     if (path[0] === 'clients') {
@@ -196,6 +212,94 @@ export async function GET(request: Request, ctx: { params: Promise<{ path: strin
       return streamFileResponse(photo.path, 'profile-photo', photo.mime, 'inline');
     }
     if (path[0] === 'employees') return NextResponse.json(await listEmployees({ q: url.searchParams.get('q') || undefined, status: url.searchParams.get('status') || undefined, department: url.searchParams.get('department') || undefined }));
+    if (path[0] === 'quotations' && path[1] === 'prefill') {
+      const estimateId = url.searchParams.get('estimateId') || '';
+      if (!estimateId) return NextResponse.json({ error: 'estimateId is required' }, { status: 400 });
+      return NextResponse.json(await prefillFromEstimate(estimateId));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'pdf') {
+      const existing = await getQuotation(path[1]);
+      if (existing.status === 'draft' && !existing.quotation_number) {
+        return NextResponse.json({ error: 'Finalize the quotation to generate PDF' }, { status: 400 });
+      }
+      // Always regenerate so downloaded PDF matches current preview/template (never serve stale file).
+      const detail = await persistQuotationPdf(path[1]);
+      if (detail.pdf_path) {
+        const download = url.searchParams.get('download') === '1';
+        if (download) {
+          await writeFinanceAudit(undefined, {
+            userId: gated.user.id,
+            action: 'Quotation PDF Downloaded',
+            entityType: 'quotation',
+            entityId: path[1],
+          });
+        }
+        return streamFileResponse(
+          absoluteFinancePath(detail.pdf_path),
+          quotationPdfFilename(detail),
+          'application/pdf',
+          download ? 'attachment' : 'inline'
+        );
+      }
+      return NextResponse.json({ error: 'Could not generate PDF' }, { status: 500 });
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'share') {
+      const quote = await getQuotation(path[1]);
+      if (quote.status === 'draft' && !quote.quotation_number) {
+        return NextResponse.json({ error: 'Finalize the quotation before sharing' }, { status: 400 });
+      }
+      // Ensure a fresh PDF exists for the share link.
+      await persistQuotationPdf(path[1]);
+      const token = quotationShareToken(path[1]);
+      const origin = (
+        process.env.NEXT_PUBLIC_SITE_URL ||
+        process.env.NEXT_PUBLIC_APP_URL ||
+        process.env.NEXTAUTH_URL ||
+        url.origin
+      ).replace(/\/$/, '');
+      const pdfUrl = `${origin}/api/public/quotation-pdf/${path[1]}?t=${token}`;
+      const clientSnap = (quote.client_snapshot || {}) as Record<string, unknown>;
+      const clientName = String(clientSnap.company_name || quote.client_name || 'Client');
+      const phone = String(clientSnap.whatsapp || clientSnap.phone || '').replace(/\D/g, '');
+      const qn = String(quote.quotation_number || 'Quotation');
+      const project = String(quote.project_name_snapshot || quote.project_name || '').trim();
+      const message = [
+        `Hello ${clientName},`,
+        '',
+        `Please find our quotation ${qn}${project ? ` for ${project}` : ''}.`,
+        '',
+        `View / download PDF:`,
+        pdfUrl,
+        '',
+        `Thank you,`,
+        `Techantum Solutions`,
+      ].join('\n');
+      await writeFinanceAudit(undefined, {
+        userId: gated.user.id,
+        action: 'Quotation Share Link Created',
+        entityType: 'quotation',
+        entityId: path[1],
+      });
+      return NextResponse.json({
+        pdf_url: pdfUrl,
+        message,
+        phone: phone || null,
+        client_name: clientName,
+        quotation_number: qn,
+      });
+    }
+    if (path[0] === 'quotations' && path[1]) return NextResponse.json(await getQuotation(path[1]));
+    if (path[0] === 'quotations') {
+      return NextResponse.json(
+        await listQuotations({
+          q: url.searchParams.get('q') || undefined,
+          status: url.searchParams.get('status') || undefined,
+          clientId: url.searchParams.get('clientId') || undefined,
+          page,
+          pageSize,
+        })
+      );
+    }
     if (path[0] === 'invoices' && path[1] && path[2] === 'pdf') {
       const detail = await getInvoice(path[1]);
       if (detail.invoice.pdf_path) {
@@ -468,7 +572,12 @@ export async function GET(request: Request, ctx: { params: Promise<{ path: strin
 
 export async function POST(request: Request, ctx: { params: Promise<{ path: string[] }> }) {
   const path = (await ctx.params).path || [];
-  const action: FinanceAction = path[0] === 'ca-package' || path[0] === 'ca-export' ? 'export' : path[0] === 'settings' ? 'settings' : 'write';
+  const action: FinanceAction =
+    path[0] === 'ca-package' || path[0] === 'ca-export'
+      ? 'export'
+      : path[0] === 'settings' || path[0] === 'quotation-settings'
+        ? 'settings'
+        : 'write';
   const gated = await auth(action);
   if ('error' in gated && gated.error) return gated.error;
   const userId = gated.user.id;
@@ -489,6 +598,29 @@ export async function POST(request: Request, ctx: { params: Promise<{ path: stri
       return NextResponse.json(settings);
     }
     if (path[0] === 'settings') return NextResponse.json(await updateFinanceSettings(await parseJson(request), userId, meta));
+    if (path[0] === 'quotation-settings') {
+      return NextResponse.json(await updateQuotationSettings(await parseJson(request), userId, meta));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'finalize') {
+      return NextResponse.json(await finalizeQuotation(path[1], userId));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'status') {
+      const body = await parseJson(request);
+      return NextResponse.json(await setQuotationStatus(path[1], String(body.status || '') as import('@/lib/finance/quotation-types').QuotationStatus, userId));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'duplicate') {
+      return NextResponse.json(await duplicateQuotation(path[1], userId, gated.user.email));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'convert-invoice') {
+      return NextResponse.json(await convertQuotationToInvoice(path[1], userId));
+    }
+    if (path[0] === 'quotations' && path[1] && path[2] === 'pdf') {
+      await persistQuotationPdf(path[1]);
+      return NextResponse.json(await getQuotation(path[1]));
+    }
+    if (path[0] === 'quotations' && !path[1]) {
+      return NextResponse.json(await createQuotation(await parseJson(request), userId, gated.user.email));
+    }
     if (path[0] === 'clients' && path[1] && path[2] === 'status') {
       const body = await parseJson(request);
       return NextResponse.json(await setFinanceClientStatus(path[1], String(body.status || ''), userId));
@@ -649,6 +781,9 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ path: str
   const userId = gated.user.id;
   try {
     if (path[0] === 'invoices' && path[1]) return NextResponse.json(await updateDraftInvoice(path[1], await parseJson(request), userId));
+    if (path[0] === 'quotations' && path[1]) {
+      return NextResponse.json(await updateDraftQuotation(path[1], await parseJson(request), userId));
+    }
     if (path[0] === 'employees' && path[1]) return NextResponse.json(await saveEmployeeRecord(await parseJson(request), userId, path[1]));
     if (path[0] === 'vendors' && path[1]) return NextResponse.json(await upsertVendor(await parseJson(request), userId, path[1]));
     if (path[0] === 'services' && path[1]) return NextResponse.json(await upsertService(await parseJson(request), userId, path[1]));

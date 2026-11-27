@@ -3,8 +3,6 @@ import { getMetaProviderConfig } from '@/lib/whatsapp-provider/config';
 import { newOAuthState } from '@/lib/gbp/oauth';
 import { metaHostedEmbeddedSignupUrl, publicSiteOrigin, zeroIntegrationOnboardingUrl } from '@/lib/auth/public-origin';
 import { resolveFacebookAppId } from '@/lib/auth/facebook-login';
-import { createClient } from '@/lib/supabase/server';
-import { getLocalAdminUser } from '@/lib/auth/local-admin-session';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,14 +11,6 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const mode = params.get('mode') === 'existing' ? 'existing' : 'new';
   const flow = params.get('flow') === 'zero' ? 'zero' : 'hosted';
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-  const localAdmin = await getLocalAdminUser().catch(() => null);
-  if (!user && !localAdmin) {
-    return NextResponse.redirect(new URL('/login?next=/portal/wa/onboard', origin));
-  }
 
   try {
     const appId = (await resolveFacebookAppId()) || getMetaProviderConfig().appId;

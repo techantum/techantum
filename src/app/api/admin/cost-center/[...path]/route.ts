@@ -5,6 +5,7 @@ import { listCostCenterAudit } from '@/lib/cost-center/audit';
 import { costCenterDashboard } from '@/lib/cost-center/dashboard';
 import {
   createEstimate,
+  duplicateEstimateAudit,
   getEstimate,
   listEstimates,
   previewEstimate,
@@ -18,7 +19,13 @@ import {
   overheadSnapshot,
   saveOperationalCost,
 } from '@/lib/cost-center/operational';
-import { deleteRoleRate, listRoleRatesWithHr, saveRoleRate, syncRoleRatesFromHr } from '@/lib/cost-center/rates';
+import {
+  listPayrollResourceRates,
+  listRoleRates,
+  saveResourceHourlyOverride,
+  setResourceRateActive,
+  syncPayrollResourceRates,
+} from '@/lib/cost-center/rates';
 import { buildCostCenterReport, exportCostCenterReport, type CostCenterReportType } from '@/lib/cost-center/reports';
 import { getSettings, updateSettings } from '@/lib/cost-center/settings';
 import type { EstimateStatus } from '@/lib/cost-center/types';
@@ -57,7 +64,15 @@ export async function GET(request: Request, context: { params: Promise<{ path?: 
       return NextResponse.json(await overheadSnapshot());
     }
     if (a === 'rates') {
-      return NextResponse.json(await listRoleRatesWithHr(url.searchParams.get('active') === '1'));
+      if (url.searchParams.get('legacyRoles') === '1') {
+        return NextResponse.json({ rows: await listRoleRates(url.searchParams.get('active') === '1') });
+      }
+      return NextResponse.json(
+        await listPayrollResourceRates({
+          activeOnly: url.searchParams.get('active') === '1',
+          payrollOnly: url.searchParams.get('all') !== '1',
+        })
+      );
     }
     if (a === 'operational-costs') {
       return NextResponse.json({
@@ -73,6 +88,7 @@ export async function GET(request: Request, context: { params: Promise<{ path?: 
           clientId: url.searchParams.get('clientId') || undefined,
           page: Number(url.searchParams.get('page') || 1),
           pageSize: Number(url.searchParams.get('pageSize') || 25),
+          forQuotation: url.searchParams.get('forQuotation') === '1',
         })
       );
     }
@@ -117,14 +133,39 @@ export async function POST(request: Request, context: { params: Promise<{ path?:
     if (a === 'settings') {
       return NextResponse.json(await updateSettings(body, userId));
     }
-    if (a === 'rates' && b === 'sync-from-hr') {
-      return NextResponse.json(await syncRoleRatesFromHr(userId));
+    if (a === 'rates' && b === 'sync') {
+      return NextResponse.json(await syncPayrollResourceRates(userId));
+    }
+    if (a === 'rates' && b && c === 'active') {
+      return NextResponse.json(await setResourceRateActive(b, body.active !== false && body.active !== 'false', userId));
+    }
+    if (a === 'rates' && b && (c === 'override' || !c)) {
+      const employeeId = b;
+      if ('active' in body && body.hourly_override == null && body.hourly_cost == null) {
+        return NextResponse.json(
+          await setResourceRateActive(employeeId, body.active !== false && body.active !== 'false', userId)
+        );
+      }
+      const override =
+        body.hourly_override === '' || body.hourly_override == null
+          ? body.clear_override
+            ? null
+            : body.hourly_cost == null || body.hourly_cost === ''
+              ? null
+              : Number(body.hourly_cost)
+          : Number(body.hourly_override);
+      if ('active' in body) {
+        await setResourceRateActive(employeeId, body.active !== false && body.active !== 'false', userId);
+      }
+      return NextResponse.json(await saveResourceHourlyOverride(employeeId, override, userId));
     }
     if (a === 'rates' && !b) {
-      return NextResponse.json(await saveRoleRate(body, userId));
-    }
-    if (a === 'rates' && b) {
-      return NextResponse.json(await saveRoleRate(body, userId, b));
+      if (body.employee_id) {
+        return NextResponse.json(
+          await setResourceRateActive(String(body.employee_id), body.active !== false && body.active !== 'false', userId)
+        );
+      }
+      return NextResponse.json({ error: 'Payroll resource rates use employee enable/disable' }, { status: 400 });
     }
     if (a === 'operational-costs' && !b) {
       return NextResponse.json(await saveOperationalCost(body, userId));
@@ -136,10 +177,14 @@ export async function POST(request: Request, context: { params: Promise<{ path?:
       return NextResponse.json(await previewEstimate(body));
     }
     if (a === 'estimates' && !b) {
-      return NextResponse.json(await createEstimate(body, userId));
+      return NextResponse.json(await createEstimate(body, userId, auth.user.email || null));
     }
     if (a === 'estimates' && b && c === 'status') {
       return NextResponse.json(await setEstimateStatus(b, String(body.status) as EstimateStatus, userId));
+    }
+    if (a === 'estimates' && b && c === 'duplicate') {
+      await duplicateEstimateAudit(b, userId);
+      return NextResponse.json({ ok: true, redirect: `/admin/cost-center/calculator?from=${b}` });
     }
     if (a === 'estimates' && b) {
       return NextResponse.json(await updateEstimate(b, body, userId));
@@ -164,7 +209,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ path
     const [a, b] = path;
 
     if (a === 'rates' && b) {
-      return NextResponse.json(await deleteRoleRate(b, userId));
+      return NextResponse.json(await setResourceRateActive(b, false, userId));
     }
     if (a === 'operational-costs' && b) {
       return NextResponse.json(await deleteOperationalCost(b, userId));

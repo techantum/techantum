@@ -1,82 +1,50 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import AdminPageHeader from '@/components/admin/AdminPageHeader';
 import AdminButton from '@/components/admin/AdminButton';
 import AdminAlert from '@/components/admin/AdminAlert';
-import AdminStatCard from '@/components/admin/AdminStatCard';
-import Icon from '@/components/ui/AppIcon';
-import { CcBadge, CcShell, Field, Panel, Td, Th, inputClass, money } from '@/components/admin/cost-center/ui';
-import { OPS_CATEGORIES, OPS_CATEGORY_LABELS, type OpsCategory } from '@/lib/cost-center/types';
+import { CcBadge, CcShell, Field, Panel, Stat, Td, Th, inputClass, money } from '@/components/admin/cost-center/ui';
+import { OPS_CATEGORIES, OPS_CATEGORY_LABELS } from '@/lib/cost-center/types';
 
 type Cost = {
   id?: string;
   cost_name: string;
   monthly_amount: string;
+  qty: string;
+  line_total?: number | string;
   category: string;
   active: boolean;
   notes: string;
   sort_order: number;
 };
 
-type Overhead = {
-  by_category?: Record<string, number>;
-  monthly_ops_items?: number;
-  monthly_resource_salaries?: number;
-  resource_employee_count?: number;
-  monthly_other_expenses?: number;
-  other_expense_count?: number;
-  other_expenses_month?: string;
-  monthly_operational_cost?: number;
-  monthly_overhead?: number;
-  productive_hours_per_month?: number;
-  operational_cost_per_hour?: number;
-  formula?: string;
-};
-
-const CATEGORY_META: Record<
-  OpsCategory,
-  { description: string; icon: string; accent: 'default' | 'amber' | 'blue' | 'green' | 'violet' | 'rose' }
-> = {
-  per_seat: {
-    description: 'Workstation seats, office tools, and shared seat allocations.',
-    icon: 'ComputerDesktopIcon',
-    accent: 'blue',
-  },
-  ai_tools: {
-    description: 'ChatGPT, Claude, Copilot, and other AI assistant seats.',
-    icon: 'SparklesIcon',
-    accent: 'violet',
-  },
-  subscriptions: {
-    description: 'SaaS, hosting, internet, and recurring product subscriptions.',
-    icon: 'RectangleStackIcon',
-    accent: 'green',
-  },
-  others: {
-    description: 'Misc monthly operational costs not covered above.',
-    icon: 'EllipsisHorizontalCircleIcon',
-    accent: 'amber',
-  },
-};
-
-const empty = (category: OpsCategory = 'others'): Cost => ({
+const empty: Cost = {
   cost_name: '',
   monthly_amount: '0',
-  category,
+  qty: '1',
+  category: 'other',
   active: true,
   notes: '',
   sort_order: 100,
-});
+};
+
+function lineTotal(unit: string | number, qty: string | number) {
+  const u = Number(String(unit).replace(/,/g, '')) || 0;
+  const q = Number(String(qty).replace(/,/g, '')) || 0;
+  return Math.round((u * q + Number.EPSILON) * 100) / 100;
+}
 
 export default function OperationalCostsPage() {
   const [rows, setRows] = useState<Cost[]>([]);
-  const [overhead, setOverhead] = useState<Overhead | null>(null);
-  const [form, setForm] = useState<Cost>(empty('per_seat'));
+  const [overhead, setOverhead] = useState<Record<string, unknown> | null>(null);
+  const [form, setForm] = useState<Cost>(empty);
   const [editing, setEditing] = useState<string | null>(null);
-  const [selected, setSelected] = useState<OpsCategory>('per_seat');
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
+  const [resourceCount, setResourceCount] = useState('1');
+  const [utilizationPct, setUtilizationPct] = useState('80');
+  const [savingAssumptions, setSavingAssumptions] = useState(false);
 
   const load = () => {
     fetch('/api/admin/cost-center/operational-costs')
@@ -84,49 +52,33 @@ export default function OperationalCostsPage() {
       .then((body) => {
         setRows(body.rows || []);
         setOverhead(body.overhead || null);
+        if (body.overhead) {
+          setResourceCount(String(body.overhead.ops_resource_count ?? 1));
+          setUtilizationPct(String(body.overhead.ops_utilization_pct ?? 80));
+        }
       });
   };
 
   useEffect(load, []);
 
-  const grouped = useMemo(() => {
-    const map: Record<OpsCategory, Cost[]> = {
-      per_seat: [],
-      ai_tools: [],
-      subscriptions: [],
-      others: [],
-    };
-    for (const row of rows) {
-      const key = OPS_CATEGORIES.includes(row.category as OpsCategory) ? (row.category as OpsCategory) : 'others';
-      map[key].push(row);
-    }
-    return map;
-  }, [rows]);
-
-  const selectedRows = grouped[selected] || [];
-  const totalOverhead = overhead?.monthly_overhead ?? overhead?.monthly_operational_cost ?? 0;
-
-  const openCreate = (category: OpsCategory = selected) => {
-    setEditing(null);
-    setForm(empty(category));
-    setSelected(category);
-    setOpen(true);
-  };
-
-  const openEdit = (row: Cost) => {
-    setEditing(row.id || null);
-    setForm({
-      cost_name: row.cost_name,
-      monthly_amount: String(row.monthly_amount),
-      category: row.category,
-      active: row.active,
-      notes: row.notes || '',
-      sort_order: row.sort_order,
+  const saveAssumptions = async () => {
+    setSavingAssumptions(true);
+    setError('');
+    const res = await fetch('/api/admin/cost-center/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ops_resource_count: resourceCount,
+        ops_utilization_pct: utilizationPct,
+      }),
     });
-    if (OPS_CATEGORIES.includes(row.category as OpsCategory)) {
-      setSelected(row.category as OpsCategory);
+    const body = await res.json().catch(() => ({}));
+    setSavingAssumptions(false);
+    if (!res.ok) {
+      setError(body.error || 'Could not save overhead assumptions');
+      return;
     }
-    setOpen(true);
+    load();
   };
 
   const save = async () => {
@@ -144,12 +96,9 @@ export default function OperationalCostsPage() {
       setError(body.error || 'Could not save cost');
       return;
     }
-    if (OPS_CATEGORIES.includes(form.category as OpsCategory)) {
-      setSelected(form.category as OpsCategory);
-    }
     setOpen(false);
     setEditing(null);
-    setForm(empty(selected));
+    setForm(empty);
     load();
   };
 
@@ -164,149 +113,123 @@ export default function OperationalCostsPage() {
     load();
   };
 
+  const previewTotal = lineTotal(form.monthly_amount, form.qty);
+
   return (
     <CcShell>
       <AdminPageHeader
         title="Operational Costs"
-        description="Track per-seat, AI tools, subscriptions and other monthly ops. Combined with salaries into overhead."
+        description="Set unit monthly cost and quantity (seats, licenses, subscriptions). Monthly total = unit × qty."
         action={
-          <AdminButton variant="primary" onClick={() => openCreate(selected)}>
+          <AdminButton
+            variant="primary"
+            onClick={() => {
+              setEditing(null);
+              setForm(empty);
+              setOpen(true);
+            }}
+          >
             + Add Cost
           </AdminButton>
         }
       />
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <AdminStatCard
-          label="Total Monthly Overhead"
-          value={money(totalOverhead)}
-          hint="Ops + salaries + other expenses"
-          icon="ChartBarIcon"
-          accent="blue"
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Monthly Ops Cost" value={money(overhead?.monthly_operational_cost)} />
+        <Stat
+          label="Hours / Person"
+          value={Number(overhead?.hours_per_person || overhead?.productive_hours_per_month || 0).toFixed(1)}
         />
-        <AdminStatCard
-          label="Resource Salaries"
-          value={money(overhead?.monthly_resource_salaries)}
-          hint={`${overhead?.resource_employee_count || 0} active · CTC ÷ 12`}
-          icon="UsersIcon"
-          accent="green"
+        <Stat
+          label="Team Productive Hours"
+          value={Number(overhead?.team_productive_hours || 0).toFixed(1)}
+          hint={`${Number(overhead?.ops_resource_count || 0)} × ${Number(overhead?.hours_per_person || 0).toFixed(1)} × ${Number(overhead?.ops_utilization_pct || 0)}%`}
         />
-        <AdminStatCard
-          label="Per Seat Costs"
-          value={money(overhead?.by_category?.per_seat)}
-          icon="ComputerDesktopIcon"
-          accent="blue"
-        />
-        <AdminStatCard
-          label="AI Tools"
-          value={money(overhead?.by_category?.ai_tools)}
-          icon="SparklesIcon"
-          accent="violet"
-        />
-        <AdminStatCard
-          label="Subscriptions"
-          value={money(overhead?.by_category?.subscriptions)}
-          icon="RectangleStackIcon"
-          accent="green"
-        />
-        <AdminStatCard
-          label="Others"
-          value={money(overhead?.by_category?.others)}
-          icon="EllipsisHorizontalCircleIcon"
-          accent="amber"
-        />
-        <AdminStatCard
-          label="Productive Hours / Month"
-          value={Number(overhead?.productive_hours_per_month || 0).toFixed(1)}
-          icon="ClockIcon"
-          accent="amber"
-        />
-        <AdminStatCard
-          label="Overhead / Hour"
+        <Stat
+          label="Ops Cost / Hour"
           value={money(overhead?.operational_cost_per_hour)}
-          hint="Applied on project estimates"
-          icon="ChartBarSquareIcon"
-          accent="blue"
+          hint={String(overhead?.formula || '')}
         />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        {OPS_CATEGORIES.map((category) => {
-          const meta = CATEGORY_META[category];
-          const items = grouped[category] || [];
-          const amount = overhead?.by_category?.[category] ?? 0;
-          const active = selected === category;
-          return (
-            <button
-              key={category}
-              type="button"
-              onClick={() => setSelected(category)}
-              className={`rounded-2xl border bg-white p-4 text-left shadow-sm transition ${
-                active ? 'border-secondary/50 ring-1 ring-secondary/20' : 'border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">{OPS_CATEGORY_LABELS[category]}</p>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-500">{meta.description}</p>
-                </div>
-                <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                    meta.accent === 'blue'
-                      ? 'bg-sky-100 text-sky-600'
-                      : meta.accent === 'green'
-                        ? 'bg-emerald-100 text-emerald-600'
-                        : meta.accent === 'amber'
-                          ? 'bg-amber-100 text-amber-600'
-                          : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  <Icon name={meta.icon} size={18} />
-                </span>
-              </div>
-              <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-                <span>
-                  {items.length} item{items.length === 1 ? '' : 's'}
-                </span>
-                <span className="font-semibold text-slate-800">{money(amount)} / month</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      <Panel title="Overhead allocation (editable)">
+        <div className="grid gap-3 p-4 md:grid-cols-3">
+          <Field label="Productive resources" hint="Headcount spreading monthly ops">
+            <input
+              className={inputClass}
+              type="number"
+              min={0.01}
+              step="1"
+              value={resourceCount}
+              onChange={(e) => setResourceCount(e.target.value)}
+            />
+          </Field>
+          <Field label="Utilization %" hint="e.g. 80 for conservative billable capacity">
+            <input
+              className={inputClass}
+              type="number"
+              min={1}
+              max={100}
+              step="1"
+              value={utilizationPct}
+              onChange={(e) => setUtilizationPct(e.target.value)}
+            />
+          </Field>
+          <div className="flex items-end">
+            <AdminButton variant="primary" onClick={saveAssumptions} disabled={savingAssumptions}>
+              {savingAssumptions ? 'Updating…' : 'Update Ops / Hour'}
+            </AdminButton>
+          </div>
+        </div>
+      </Panel>
 
-      <Panel
-        title={OPS_CATEGORY_LABELS[selected]}
-        action={
-          <AdminButton variant="secondary" onClick={() => openCreate(selected)}>
-            + Add {OPS_CATEGORY_LABELS[selected]}
-          </AdminButton>
-        }
-      >
-        <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">{CATEGORY_META[selected].description}</p>
+      <Panel title="Monthly business costs">
         <table className="min-w-full">
           <thead>
             <tr>
               <Th>Cost Name</Th>
-              <Th>Monthly Amount</Th>
+              <Th>Category</Th>
+              <Th>Qty</Th>
+              <Th>Unit / Month</Th>
+              <Th>Line Total</Th>
               <Th>Status</Th>
-              <Th>Notes</Th>
               <Th>Actions</Th>
             </tr>
           </thead>
           <tbody>
-            {selectedRows.map((row) => (
+            {rows.map((row) => (
               <tr key={row.id}>
                 <Td>{row.cost_name}</Td>
+                <Td>{OPS_CATEGORY_LABELS[row.category] || row.category}</Td>
+                <Td>{Number(row.qty ?? 1)}</Td>
                 <Td>{money(row.monthly_amount)}</Td>
+                <Td className="font-medium">{money(row.line_total ?? lineTotal(row.monthly_amount, row.qty ?? 1))}</Td>
                 <Td>
                   <CcBadge value={row.active ? 'active' : 'inactive'} />
                 </Td>
-                <Td className="max-w-[220px] truncate">{row.notes || '—'}</Td>
                 <Td>
                   <div className="flex gap-2">
-                    <button type="button" className="text-sm text-secondary" onClick={() => openEdit(row)}>
+                    <button
+                      type="button"
+                      className="text-sm text-secondary"
+                      onClick={() => {
+                        setEditing(row.id || null);
+                        const category = (OPS_CATEGORIES as readonly string[]).includes(row.category)
+                          ? row.category
+                          : 'other';
+                        setForm({
+                          cost_name: row.cost_name,
+                          monthly_amount: String(row.monthly_amount ?? '0'),
+                          qty: String(row.qty ?? 1),
+                          category,
+                          active: row.active !== false,
+                          notes: row.notes || '',
+                          sort_order: Number(row.sort_order) || 100,
+                        });
+                        setOpen(true);
+                      }}
+                    >
                       Edit
                     </button>
                     <button type="button" className="text-sm text-rose-600" onClick={() => row.id && remove(row.id)}>
@@ -316,45 +239,8 @@ export default function OperationalCostsPage() {
                 </Td>
               </tr>
             ))}
-            {!selectedRows.length ? (
-              <tr>
-                <td colSpan={5} className="border-b border-slate-100 px-3 py-6 text-center text-sm text-slate-500">
-                  No {OPS_CATEGORY_LABELS[selected].toLowerCase()} costs yet.
-                </td>
-              </tr>
-            ) : null}
           </tbody>
         </table>
-      </Panel>
-
-      <Panel title="Monthly Overhead Summary">
-        <table className="min-w-full">
-          <tbody>
-            {(
-              [
-                ['Per Seat Costs', overhead?.by_category?.per_seat],
-                ['AI Tools', overhead?.by_category?.ai_tools],
-                ['Subscriptions', overhead?.by_category?.subscriptions],
-                ['Others', overhead?.by_category?.others],
-                ['Resource Salaries', overhead?.monthly_resource_salaries],
-                ['Other Expenses', overhead?.monthly_other_expenses],
-              ] as const
-            ).map(([label, amount]) => (
-              <tr key={label}>
-                <Td>{label}</Td>
-                <Td className="text-right font-medium">{money(amount)}</Td>
-              </tr>
-            ))}
-            <tr>
-              <td className="bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-900">Total Monthly Overhead</td>
-              <td className="bg-slate-50 px-3 py-3 text-right text-sm font-semibold text-slate-900">{money(totalOverhead)}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500">
-          Overhead / hour = total monthly overhead ÷ {Number(overhead?.productive_hours_per_month || 0).toFixed(1)} productive
-          hours.
-        </p>
       </Panel>
 
       {open ? (
@@ -372,13 +258,28 @@ export default function OperationalCostsPage() {
                 ))}
               </select>
             </Field>
-            <Field label="Monthly amount">
+            <Field label="Qty (seats / licenses / subscriptions)">
               <input
                 type="number"
+                min={0.01}
+                step="1"
+                className={inputClass}
+                value={form.qty}
+                onChange={(e) => setForm({ ...form, qty: e.target.value })}
+              />
+            </Field>
+            <Field label="Unit monthly amount">
+              <input
+                type="number"
+                min={0}
+                step="0.01"
                 className={inputClass}
                 value={form.monthly_amount}
                 onChange={(e) => setForm({ ...form, monthly_amount: e.target.value })}
               />
+            </Field>
+            <Field label="Line total (unit × qty)">
+              <input className={inputClass} value={money(previewTotal)} readOnly />
             </Field>
             <Field label="Notes">
               <input className={inputClass} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />

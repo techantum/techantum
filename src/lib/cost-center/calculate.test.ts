@@ -23,7 +23,9 @@ const settings: CostCenterSettings = {
   complexity_enterprise_factor: '1.5',
   working_days_per_month: '22',
   productive_hours_per_day: '6.5',
-  overhead_formula: 'monthly_ops / (working_days * productive_hours)',
+  ops_resource_count: '1',
+  ops_utilization_pct: '100',
+  overhead_formula: 'monthly_ops / (resources × hours_per_person × utilization)',
   currency: 'INR',
 };
 
@@ -50,8 +52,19 @@ describe('cost center calculations', () => {
     assert.equal(resourceLineCost(10, 900, 50), 4500);
   });
 
-  it('derives operational cost per hour', () => {
+  it('derives operational cost per hour for one person at 100% utilization', () => {
+    // 22 × 6.5 = 143 hours; 143000 / 143 = 1000
     assert.equal(operationalCostPerHour(143000, settings), 1000);
+  });
+
+  it('spreads ops across team hours with utilization', () => {
+    const teamSettings = {
+      ...settings,
+      ops_resource_count: '7',
+      ops_utilization_pct: '80',
+    };
+    // 49400 ÷ (7 × 143 × 0.8) = 49400 ÷ 800.8 ≈ 61.6883
+    assert.equal(operationalCostPerHour(49400, teamSettings), 61.6883);
   });
 
   it('finalizes project cost and margin', () => {

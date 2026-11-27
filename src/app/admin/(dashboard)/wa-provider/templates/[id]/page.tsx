@@ -2,32 +2,33 @@
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
-import { ProviderShell, StatusPill } from '@/components/admin/wa-provider/ProviderUi';
+import { clientHref, useClientWorkspace, WorkspaceRedirect } from '@/components/admin/wa-provider/client-workspace-context';
+import { ProviderShell, StatusPill, WaButton, WaPage, WaPanel } from '@/components/admin/wa-provider/ProviderUi';
 
 export default function TemplateDetailPage() {
-  const params = useParams<{ id: string }>();
+  const workspace = useClientWorkspace();
+  const params = useParams<{ id: string; templateId?: string }>();
+  const templateId = params.templateId || '';
   const [row, setRow] = useState<any>(null);
   useEffect(() => {
-    fetch(`/api/admin/wa-provider/templates?q=${params.id}`)
+    if (!workspace?.clientId || !templateId) return;
+    fetch(`/api/admin/wa-provider/templates?clientId=${encodeURIComponent(workspace.clientId)}&q=${templateId}`)
       .then((r) => r.json())
-      .then((body) => setRow((body.rows || []).find((item: any) => item.id === params.id) || (body.rows || [])[0]));
-  }, [params.id]);
-  if (!row) return <ProviderShell><AdminPageHeader title="Template" /></ProviderShell>;
+      .then((body) => setRow((body.rows || []).find((item: any) => item.id === templateId) || null));
+  }, [workspace?.clientId, templateId]);
+  if (!workspace?.clientId) return <WorkspaceRedirect />;
+  if (!row) return <ProviderShell><WaPage title="Template" icon="DocumentDuplicateIcon" crumb="Templates" /></ProviderShell>;
   return (
     <ProviderShell>
-      <AdminPageHeader title={row.name} description="Internal status is Tech Provider review. Meta status comes only from Meta." />
-      <AdminSection title="Statuses">
+      <WaPage title={row.name} description="Internal status is Tech Provider review. Meta status comes only from Meta." icon="DocumentDuplicateIcon" crumb="Templates" action={<WaButton variant="ghost" href={clientHref(workspace.clientId, 'templates')}>Back to templates</WaButton>} />
+      <WaPanel title="Statuses" icon="DocumentDuplicateIcon">
         <div className="flex gap-3">
           <StatusPill value={row.internal_status} />
           <StatusPill value={row.meta_status} />
         </div>
         <p className="text-sm text-slate-600 mt-3">{row.body}</p>
         {row.rejection_reason && <p className="text-sm text-rose-700 mt-2">{row.rejection_reason}</p>}
-        <Link href="/admin/wa-provider/templates" className="text-indigo-700 text-sm hover:underline">Back to templates</Link>
-      </AdminSection>
+      </WaPanel>
     </ProviderShell>
   );
 }

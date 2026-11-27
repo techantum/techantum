@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { daysInMonth, payslipAmountInWords, payslipTotals, salaryFromAnnualCtc } from './salary.ts';
+import { daysInMonth, payslipAmountInWords, payslipTotals, professionalTaxCents, salaryFromAnnualCtc } from './salary.ts';
 
 describe('CTC payslip structure', () => {
   it('splits the reference annual CTC the way the sample payslip does', () => {
@@ -30,6 +30,13 @@ describe('CTC payslip structure', () => {
     assert.equal(salaryFromAnnualCtc('216000').professionalTaxCents, 15_000);
     assert.equal(salaryFromAnnualCtc('240000').professionalTaxCents, 15_000);
     assert.equal(salaryFromAnnualCtc('240012').professionalTaxCents, 20_000);
+  });
+
+  it('supports fixed and disabled professional tax modes from settings', () => {
+    assert.equal(professionalTaxCents(3_000_000, { mode: 'none' }), 0);
+    assert.equal(professionalTaxCents(3_000_000, { mode: 'fixed', fixedAmountCents: 20_000 }), 20_000);
+    assert.equal(professionalTaxCents(1_000_000, { mode: 'fixed', fixedAmountCents: 15_000 }), 15_000);
+    assert.equal(professionalTaxCents(3_000_000, { mode: 'telangana_slabs' }), 20_000);
   });
 
   it('keeps monthly earnings equal to CTC divided by twelve', () => {

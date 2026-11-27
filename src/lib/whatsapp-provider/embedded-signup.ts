@@ -1,3 +1,5 @@
+import { META_HOSTED_EMBEDDED_SIGNUP_EXTRAS } from '../auth/public-origin.ts';
+
 export type EmbeddedSignupMode = 'new' | 'existing';
 export type MetaOnboardingFlow = 'hosted' | 'zero';
 
@@ -22,9 +24,11 @@ export function facebookAuthFromResponse(response?: FacebookLoginResponse | null
 
 export function embeddedSignupExtras(_mode: EmbeddedSignupMode = 'new') {
   return {
-    version: 'v4',
-    sessionInfoVersion: '3',
-    featureType: 'whatsapp_business_app_onboarding',
+    version: META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.version,
+    sessionInfoVersion: META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.sessionInfoVersion,
+    setup: META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.setup,
+    featureType: META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.featureType,
+    features: META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.features.map((feature) => ({ ...feature })),
   };
 }
 

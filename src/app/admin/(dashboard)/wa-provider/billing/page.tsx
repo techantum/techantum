@@ -1,15 +1,12 @@
 'use client';
 
-import ResourcePage, { cellStatus } from '@/components/admin/wa-provider/ResourcePage';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 
-export default function BillingPage() {
-  return (
-    <ResourcePage
-      title="Billing"
-      description="Internal platform fees. These are independent of Meta conversation charges."
-      endpoint="/api/admin/wa-provider/billing"
-      columns={['Plan', 'Monthly fee', 'Cycle', 'Invoice', 'Outstanding']}
-      render={(row) => [String(row.plan || ''), String(row.monthly_fee ?? 0), String(row.billing_cycle || ''), cellStatus(row.invoice_status), String(row.outstanding_amount ?? 0)]}
-    />
-  );
+export default function RemovedBillingPage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/admin/wa-provider/clients');
+  }, [router]);
+  return null;
 }

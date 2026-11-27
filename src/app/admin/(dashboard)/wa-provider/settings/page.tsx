@@ -1,45 +1,45 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
-import AdminButton from '@/components/admin/AdminButton';
 import { OpsOverviewField } from '@/components/admin/ops/OpsUi';
-import { ProviderShell, StatusPill, when } from '@/components/admin/wa-provider/ProviderUi';
+import { useClientWorkspace, WorkspaceRedirect } from '@/components/admin/wa-provider/client-workspace-context';
+import { ProviderShell, StatusPill, WaButton, WaPage, WaPanel, WaStats, when } from '@/components/admin/wa-provider/ProviderUi';
 
 export default function SettingsPage() {
+  const workspace = useClientWorkspace();
+  const clientId = workspace?.clientId || '';
   const [settings, setSettings] = useState<any>(null);
   const [health, setHealth] = useState<any>(null);
-  const load = () => fetch('/api/admin/wa-provider/settings').then((r) => r.json()).then(setSettings);
-  useEffect(() => { load(); }, []);
+  const load = () => fetch(`/api/admin/wa-provider/settings?clientId=${encodeURIComponent(clientId)}`).then((r) => r.json()).then(setSettings);
+  useEffect(() => { if (clientId) load(); }, [clientId]);
+  if (!clientId) return <WorkspaceRedirect />;
   return (
     <ProviderShell>
-      <AdminPageHeader
-        title="Meta Integration"
-        description="Read-only health of the Tech Provider Meta app. Health checks do not change client resources."
+      <WaPage
+        title="Settings"
+        description="Connection health for this client. Tokens are never shown."
+        icon="Cog6ToothIcon"
         action={
-          <div className="flex gap-2">
-            <AdminButton
-              onClick={async () => {
-                const res = await fetch('/api/admin/wa-provider/seed', { method: 'POST' });
-                setHealth(await res.json());
-              }}
-            >
-              Load demo data
-            </AdminButton>
-            <AdminButton
-              variant="primary"
-              onClick={async () => {
-                const res = await fetch('/api/admin/wa-provider/health', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
-                setHealth(await res.json());
-              }}
-            >
-              Run health check
-            </AdminButton>
-          </div>
+          <WaButton
+            onClick={async () => {
+              const wabaId = workspace?.data?.wabas?.[0]?.waba_id;
+              const res = await fetch('/api/admin/wa-provider/health', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wabaId }) });
+              setHealth(await res.json());
+            }}
+          >
+            Run health check
+          </WaButton>
         }
       />
-      <AdminSection title="Connection">
+      <WaStats
+        items={[
+          { label: 'Meta App', value: settings?.appConfigured ? 'Connected' : 'Missing', icon: 'IdentificationIcon', tone: settings?.appConfigured ? 'green' : 'rose' },
+          { label: 'Embedded Signup', value: settings?.embeddedSignup ? 'Active' : 'Off', icon: 'LinkIcon', tone: settings?.embeddedSignup ? 'violet' : 'slate' },
+          { label: 'Webhook', value: settings?.webhookConfigured ? 'Configured' : 'Missing', icon: 'ShareIcon', tone: settings?.webhookConfigured ? 'green' : 'amber' },
+          { label: 'Client token', value: settings?.clientToken ? 'Stored' : 'Missing', icon: 'KeyIcon', tone: settings?.clientToken ? 'green' : 'rose' },
+        ]}
+      />
+      <WaPanel title="Connection" icon="Cog6ToothIcon">
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
           <OpsOverviewField label="Graph API version">{settings?.graphVersion || 'Not set'}</OpsOverviewField>
           <OpsOverviewField label="Meta App">{settings?.appConfigured ? 'Connected' : 'Missing'}</OpsOverviewField>
@@ -50,8 +50,8 @@ export default function SettingsPage() {
           <OpsOverviewField label="Last Meta request">{when(settings?.lastApi?.created_at)}</OpsOverviewField>
           <OpsOverviewField label="Last webhook">{when(settings?.lastWebhook?.received_at)}</OpsOverviewField>
         </div>
-      </AdminSection>
-      <AdminSection title="Permissions">
+      </WaPanel>
+      <WaPanel title="Permissions" icon="ShieldCheckIcon">
         <table className="w-full text-sm">
           <thead>
             <tr>
@@ -70,11 +70,11 @@ export default function SettingsPage() {
             ))}
           </tbody>
         </table>
-      </AdminSection>
+      </WaPanel>
       {health && (
-        <AdminSection title="Health check result">
-          <pre className="text-xs overflow-auto rounded-lg bg-slate-50 p-3">{JSON.stringify(health, null, 2)}</pre>
-        </AdminSection>
+        <WaPanel title="Health check result" icon="HeartIcon">
+          <pre className="overflow-auto rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{JSON.stringify(health, null, 2)}</pre>
+        </WaPanel>
       )}
     </ProviderShell>
   );

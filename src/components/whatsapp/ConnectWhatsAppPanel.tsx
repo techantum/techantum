@@ -117,7 +117,7 @@ export default function ConnectWhatsAppPanel() {
           className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-left hover:bg-indigo-100"
         >
           <p className="text-sm font-semibold text-indigo-950">Meta-hosted Embedded Signup</p>
-          <p className="text-xs text-indigo-800 mt-1">Official Tech Provider flow. Meta onboards the WhatsApp Business app, then returns to Techantum to import the account.</p>
+          <p className="text-xs text-indigo-800 mt-1">Client selects the existing WhatsApp account and phone numbers. Meta returns to Techantum to import them.</p>
         </button>
         <button
           type="button"

@@ -1,39 +1,48 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
-import AdminField, { adminInputClass } from '@/components/admin/AdminField';
-import { ProviderShell, ProviderTable, StatusPill, Td, when } from './ProviderUi';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useClientWorkspace, WorkspaceRedirect } from './client-workspace-context';
+import { ProviderShell, ProviderTable, StatusPill, Td, WaButton, WaPage, WaPanel, WaSearch, WaSelect, WaStats, when } from './ProviderUi';
 
 type Row = Record<string, unknown> & { id: string };
 
 export default function ResourcePage({
   title,
   description,
+  icon,
   endpoint,
   columns,
   render,
   searchHint,
-  bare = false,
+  primary,
+  stats,
+  filters,
 }: {
   title: string;
   description: string;
+  icon?: string;
   endpoint: string;
   columns: string[];
   render: (row: Row) => ReactNode[];
   searchHint?: string;
-  bare?: boolean;
+  primary?: { label: string; href: string };
+  stats?: (rows: Row[]) => { label: string; value: ReactNode; hint?: string; icon: string; tone?: 'violet' | 'green' | 'amber' | 'rose' | 'sky' }[];
+  filters?: { key: string; label: string; options: { value: string; label: string }[] }[];
 }) {
   const [q, setQ] = useState('');
+  const [filterValues, setFilterValues] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const workspace = useClientWorkspace();
+  const clientId = workspace?.clientId || '';
 
   useEffect(() => {
+    if (!clientId) return;
     const timer = window.setTimeout(() => {
       setLoading(true);
-      fetch(`${endpoint}${endpoint.includes('?') ? '&' : '?'}q=${encodeURIComponent(q)}`)
+      const scoped = `${endpoint}${endpoint.includes('?') ? '&' : '?'}clientId=${encodeURIComponent(clientId)}&pageSize=100`;
+      fetch(`${scoped}&q=${encodeURIComponent(q)}`)
         .then(async (res) => {
           const body = await res.json();
           if (!res.ok) throw new Error(body.error || 'Failed to load');
@@ -44,42 +53,78 @@ export default function ResourcePage({
         .finally(() => setLoading(false));
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [endpoint, q]);
+  }, [endpoint, q, clientId]);
 
-  const body = (
-    <div className="space-y-4">
-      {bare && (
-        <div>
-          <h1 className="font-bricolage text-2xl font-bold text-slate-900">{title}</h1>
-          <p className="text-sm text-slate-500">{description}</p>
+  const visible = useMemo(() => {
+    return rows.filter((row) =>
+      (filters || []).every((filter) => {
+        const selected = filterValues[filter.key] || 'ALL';
+        if (selected === 'ALL') return true;
+        return String(row[filter.key] || '').toUpperCase() === selected.toUpperCase();
+      }),
+    );
+  }, [rows, filters, filterValues]);
+
+  const download = () => {
+    const header = columns.join(',');
+    const textOf = (cell: ReactNode) => (typeof cell === 'string' || typeof cell === 'number' ? String(cell) : '');
+    const lines = visible.map((row) => render(row).map((cell) => `"${textOf(cell).replace(/"/g, '""')}"`).join(','));
+    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title.toLowerCase().replace(/\s+/g, '-')}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!clientId) return <WorkspaceRedirect />;
+
+  return (
+    <ProviderShell>
+      <WaPage
+        title={title}
+        description={description}
+        icon={icon}
+        action={primary ? <WaButton href={primary.href}>{primary.label}</WaButton> : undefined}
+      />
+      {stats ? <WaStats items={stats(rows)} /> : null}
+      <WaPanel
+        title={title}
+        description={`View and track ${title.toLowerCase()}.`}
+        icon={icon || 'QueueListIcon'}
+        action={
+          <WaButton variant="ghost" onClick={download}>
+            Download
+          </WaButton>
+        }
+      >
+        <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
+          <WaSearch value={q} onChange={setQ} placeholder={searchHint || `Search ${title.toLowerCase()}`} />
+          {(filters || []).map((filter) => (
+            <WaSelect
+              key={filter.key}
+              label={filter.label}
+              value={filterValues[filter.key] || 'ALL'}
+              onChange={(value) => setFilterValues((current) => ({ ...current, [filter.key]: value }))}
+              options={[{ value: 'ALL', label: 'All' }, ...filter.options]}
+            />
+          ))}
         </div>
-      )}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
-        <AdminField label="Search">
-          <input className={adminInputClass} value={q} onChange={(e) => setQ(e.target.value)} placeholder={searchHint || 'Search'} />
-        </AdminField>
-        {error && !rows.length ? <p className="text-sm text-rose-700">{error}</p> : null}
+        {error && !rows.length ? <p className="mb-3 text-sm text-rose-700">{error}</p> : null}
         <ProviderTable
           columns={columns}
           loading={loading}
           empty="No records found."
-          rows={rows.map((row) => (
-            <tr key={row.id} className="hover:bg-slate-50">
-              {render(row).map((cell, i) => (
-                <Td key={`${row.id}-${i}`}>{cell}</Td>
+          rows={visible.map((row) => (
+            <tr key={row.id} className="hover:bg-[#faf9fd]">
+              {render(row).map((cell, index) => (
+                <Td key={`${row.id}-${index}`}>{cell}</Td>
               ))}
             </tr>
           ))}
         />
-      </div>
-    </div>
-  );
-
-  if (bare) return body;
-  return (
-    <ProviderShell>
-      <AdminPageHeader title={title} description={description} />
-      {body}
+      </WaPanel>
     </ProviderShell>
   );
 }

@@ -1,5 +1,6 @@
-import EstimateForm from '@/components/admin/cost-center/EstimateForm';
+import { redirect } from 'next/navigation';
 
-export default function NewEstimatePage() {
-  return <EstimateForm />;
+/** Estimates are created only via Cost Calculator. */
+export default function NewEstimateRedirectPage() {
+  redirect('/admin/cost-center/calculator');
 }

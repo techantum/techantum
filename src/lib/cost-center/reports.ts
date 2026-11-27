@@ -1,7 +1,7 @@
 import { q } from '@/lib/finance/db';
 import { buildWorkbook } from '@/lib/finance/excel';
-import { listOperationalCosts, overheadSnapshot } from './operational';
-import { listActiveHrRoleRates } from './rates';
+import { listOperationalCosts, monthlyOperationalTotal, overheadSnapshot } from './operational';
+import { listRoleRates } from './rates';
 
 export type CostCenterReportType =
   | 'project_cost'
@@ -80,7 +80,7 @@ export async function buildCostCenterReport(type: CostCenterReportType) {
   }
 
   if (type === 'role_cost') {
-    const rates = await listActiveHrRoleRates();
+    const rates = await listRoleRates(false);
     const { rows: usage } = await q(
       undefined,
       `SELECT r.role_key, r.role_label,
@@ -126,15 +126,12 @@ export async function buildCostCenterReport(type: CostCenterReportType) {
 
   const costs = await listOperationalCosts(false);
   const overhead = await overheadSnapshot();
+  const monthly = await monthlyOperationalTotal(true);
   return {
     type,
     title: 'Operational Cost Report',
     meta: {
-      monthly_ops_items: overhead.monthly_ops_items,
-      monthly_resource_salaries: overhead.monthly_resource_salaries,
-      monthly_other_expenses: overhead.monthly_other_expenses,
-      monthly_operational_cost: overhead.monthly_overhead,
-      monthly_overhead: overhead.monthly_overhead,
+      monthly_operational_cost: monthly,
       productive_hours_per_month: overhead.productive_hours_per_month,
       operational_cost_per_hour: overhead.operational_cost_per_hour,
       formula: overhead.formula,
@@ -143,7 +140,9 @@ export async function buildCostCenterReport(type: CostCenterReportType) {
     columns: [
       { header: 'Cost Name', key: 'cost_name', width: 24 },
       { header: 'Category', key: 'category', width: 16 },
-      { header: 'Monthly Amount', key: 'monthly_amount', width: 16 },
+      { header: 'Qty', key: 'qty', width: 10 },
+      { header: 'Unit / Month', key: 'monthly_amount', width: 14 },
+      { header: 'Line Total', key: 'line_total', width: 14 },
       { header: 'Active', key: 'active', width: 10 },
       { header: 'Notes', key: 'notes', width: 28 },
     ],

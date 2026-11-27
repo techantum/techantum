@@ -4,7 +4,11 @@ import { q, withFinanceTx, type DbClient } from '../finance/db';
 import { FinanceConflictError, FinanceNotFoundError, FinanceValidationError } from '../finance/errors';
 import { buildWorkbook } from '../finance/excel';
 import { fromCents, toCents } from '../finance/money';
-import { professionalTaxCents, salaryFromAnnualCtc } from '../finance/salary';
+import {
+  professionalTaxCents,
+  salaryFromAnnualCtc,
+  type ProfessionalTaxMode,
+} from '../finance/salary';
 import {
   DEFAULT_POLICY,
   buildMonth,
@@ -40,11 +44,22 @@ type Employee = {
 
 type SalaryVisibility = 'visible' | 'blur' | 'hidden';
 
-type PolicyRecord = PayrollPolicy & { version: number; salaryVisibility: SalaryVisibility };
+type PolicyRecord = PayrollPolicy & {
+  version: number;
+  salaryVisibility: SalaryVisibility;
+  professionalTaxMode: ProfessionalTaxMode;
+  professionalTaxAmount: number;
+};
 
 function asSalaryVisibility(value: unknown): SalaryVisibility {
   const raw = String(value || 'visible').toLowerCase();
   return raw === 'blur' || raw === 'hidden' ? raw : 'visible';
+}
+
+function asProfessionalTaxMode(value: unknown): ProfessionalTaxMode {
+  const raw = String(value || 'telangana_slabs').toLowerCase();
+  if (raw === 'fixed' || raw === 'none') return raw;
+  return 'telangana_slabs';
 }
 
 const LOCKED = new Set(['approved', 'paid']);
@@ -85,6 +100,8 @@ function asPolicy(row: Record<string, unknown>): PolicyRecord {
     joiningMonthCredit: credit,
     openingBalanceDefault: num(row.opening_balance_default),
     salaryVisibility: asSalaryVisibility(row.salary_visibility),
+    professionalTaxMode: asProfessionalTaxMode(row.professional_tax_mode),
+    professionalTaxAmount: num(row.professional_tax_amount ?? 200),
     version: num(row.version) || 1,
   };
 }
@@ -115,6 +132,11 @@ export async function savePayrollSettings(body: Record<string, unknown>, userId:
   }
   const joining = body.joining_month_credit === 'none' ? 'none' : 'full';
   const salaryVisibility = asSalaryVisibility(body.salary_visibility ?? body.salaryVisibility);
+  const professionalTaxMode = asProfessionalTaxMode(body.professional_tax_mode ?? body.professionalTaxMode);
+  const professionalTaxAmount = num(body.professional_tax_amount ?? body.professionalTaxAmount ?? 200);
+  if (professionalTaxAmount < 0 || professionalTaxAmount > 10_000) {
+    throw new FinanceValidationError('Professional tax amount must be between 0 and 10000');
+  }
   const carryForward = body.carry_forward !== false && body.carry_forward !== 'false';
   const approvalRequired = body.approval_required !== false && body.approval_required !== 'false';
   const currency = String(body.currency || 'INR').toUpperCase();
@@ -127,7 +149,8 @@ export async function savePayrollSettings(body: Record<string, unknown>, userId:
       `UPDATE hr_payroll_settings SET
          weekly_off=$1, monthly_leave_credit=$2, max_paid_leave_per_month=$3, carry_forward=$4,
          half_day_value=$5, currency=$6, approval_required=$7, joining_month_credit=$8,
-         opening_balance_default=$9, salary_visibility=$10, version=version+1, updated_by=$11, updated_at=NOW()
+         opening_balance_default=$9, salary_visibility=$10, professional_tax_mode=$11,
+         professional_tax_amount=$12, version=version+1, updated_by=$13, updated_at=NOW()
        WHERE id=1 RETURNING *`,
       [
         weeklyOff,
@@ -140,6 +163,8 @@ export async function savePayrollSettings(body: Record<string, unknown>, userId:
         joining,
         openingDefault,
         salaryVisibility,
+        professionalTaxMode,
+        professionalTaxAmount,
         userId,
       ]
     );
@@ -168,7 +193,9 @@ export async function savePayrollSettings(body: Record<string, unknown>, userId:
     current.carryForward !== policy.carryForward ||
     current.halfDayValue !== policy.halfDayValue ||
     current.joiningMonthCredit !== policy.joiningMonthCredit ||
-    current.openingBalanceDefault !== policy.openingBalanceDefault;
+    current.openingBalanceDefault !== policy.openingBalanceDefault ||
+    current.professionalTaxMode !== policy.professionalTaxMode ||
+    current.professionalTaxAmount !== policy.professionalTaxAmount;
 
   // Keep the save response snappy; payroll math can finish in the background.
   if (needsRecalc) {
@@ -406,7 +433,12 @@ function projectEmployee(
         workedDays: totals.worked,
         allowedPaidDays: leave.allowedPaid,
         lopDays: leave.lop,
-        professionalTaxCents: attendanceComplete ? professionalTaxCents(base.proratedGrossCents) : 0,
+        professionalTaxCents: attendanceComplete
+          ? professionalTaxCents(base.proratedGrossCents, {
+              mode: policy.professionalTaxMode,
+              fixedAmountCents: toCents(policy.professionalTaxAmount),
+            })
+          : 0,
         pfCents: attendanceComplete && employee.employment_status !== 'part_time' ? structure.pfCents : 0,
       });
     } catch {

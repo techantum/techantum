@@ -30,7 +30,9 @@ describe('Meta Tech Provider onboarding URLs', () => {
     assert.equal(url.searchParams.get('redirect_uri'), 'https://techantum.com/auth/facebook');
     assert.equal(facebookLoginRedirectUri(), 'https://techantum.com/auth/facebook');
     assert.equal(url.searchParams.get('state'), 'waonboard_new_test');
-    assert.equal(META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.featureType, 'whatsapp_business_app_onboarding');
+    assert.equal(META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.featureType, '');
+    assert.equal(META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.features[0].name, 'whatsapp_business_app_onboarding');
+    assert.equal(META_HOSTED_EMBEDDED_SIGNUP_EXTRAS.features[0].enabled, false);
   });
 
   it('builds consumer Facebook Login with email scope and the site redirect', () => {

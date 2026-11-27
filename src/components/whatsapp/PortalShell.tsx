@@ -13,12 +13,7 @@ const NAV: { href: string; label: string; primary?: boolean }[] = [
   { href: '/portal/wa/messages', label: 'Messages' },
   { href: '/portal/wa/inbox', label: 'Inbox' },
   { href: '/portal/wa/contacts', label: 'Contacts' },
-  { href: '/portal/wa/campaigns', label: 'Campaigns' },
-  { href: '/portal/wa/automations', label: 'Automations' },
   { href: '/portal/wa/analytics', label: 'Analytics' },
-  { href: '/portal/wa/integrations', label: 'Integrations' },
-  { href: '/portal/wa/billing', label: 'Billing' },
-  { href: '/portal/wa/support', label: 'Support' },
 ];
 
 export default function PortalShell({ children }: { children: React.ReactNode }) {

@@ -3,6 +3,8 @@ import { applyWhatsAppStatusUpdate } from '@/lib/ops/whatsapp';
 import { applyWhatsAppMessageStatusUpdate, markWhatsAppReadAndTyping, sendWhatsAppSessionText, verifyWebhookSignature } from '@/lib/whatsapp/meta';
 import { parseInboundMessages, parseStatusUpdates, processInboundWhatsAppMessage } from '@/lib/whatsapp/processor';
 import { getWhatsAppAiConfig } from '@/lib/whatsapp/config';
+import { importPartnerOnboardingPayload } from '@/lib/whatsapp-provider/services/partner-import';
+import { recordProviderWebhook } from '@/lib/whatsapp-provider/services/webhooks';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -52,6 +54,12 @@ export async function POST(request: Request) {
   const statuses = parseStatusUpdates(payload) as StatusRow[];
 
   after(async () => {
+    await recordProviderWebhook(rawBody, payload).catch((err) => {
+      console.error('[whatsapp webhook] provider inbox import failed', err);
+    });
+    await importPartnerOnboardingPayload(payload).catch((err) => {
+      console.error('[whatsapp webhook] partner onboarding import failed', err);
+    });
     for (const message of inboundMessages) {
       try {
         if (!message.text && message.type === 'text') continue;

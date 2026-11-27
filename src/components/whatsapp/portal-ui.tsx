@@ -116,7 +116,7 @@ export function HelpCard() {
         {[
           { href: 'https://wa.me/919950108555', label: 'Chat on WhatsApp', hint: 'Get quick help from our team', icon: 'ChatBubbleLeftRightIcon' },
           { href: '/contact', label: 'Book a Free Consultation', hint: 'Schedule a call with our experts', icon: 'CalendarDaysIcon' },
-          { href: '/portal/wa/support', label: 'View Documentation', hint: 'Step-by-step guides and FAQs', icon: 'BookOpenIcon' },
+          { href: '/contact', label: 'Contact Techantum', hint: 'Ask the team about this WhatsApp account', icon: 'LifebuoyIcon' },
         ].map((item) => (
           <Link key={item.label} href={item.href} className="flex items-center justify-between rounded-xl px-1 py-2 text-sm hover:bg-slate-50">
             <span className="flex items-center gap-3">

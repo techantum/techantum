@@ -2,6 +2,7 @@
 
 import { useEffect, useState, use } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import AdminPageHeader from '@/components/admin/AdminPageHeader';
 import AdminButton from '@/components/admin/AdminButton';
 import AdminAlert from '@/components/admin/AdminAlert';
@@ -9,6 +10,7 @@ import { CcBadge, CcShell, Panel, Td, Th, money, pct } from '@/components/admin/
 
 export default function EstimateDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  const router = useRouter();
   const [estimate, setEstimate] = useState<Record<string, unknown> | null>(null);
   const [audit, setAudit] = useState<Record<string, unknown>[]>([]);
   const [error, setError] = useState('');
@@ -45,9 +47,22 @@ export default function EstimateDetailPage({ params }: { params: Promise<{ id: s
     load();
   };
 
+  const duplicate = async () => {
+    setBusy('duplicate');
+    await fetch(`/api/admin/cost-center/estimates/${id}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    setBusy('');
+    router.push(`/admin/cost-center/calculator?from=${id}`);
+  };
+
   if (!estimate && !error) {
     return <p className="text-sm text-slate-500">Loading estimate…</p>;
   }
+
+  const quotations = (estimate?.quotations as Record<string, unknown>[]) || [];
 
   return (
     <CcShell>
@@ -56,17 +71,17 @@ export default function EstimateDetailPage({ params }: { params: Promise<{ id: s
         backHref="/admin/cost-center/estimates"
         action={
           <div className="flex flex-wrap gap-2">
-            <Link href={`/admin/cost-center/estimates/${id}/edit`}>
-              <AdminButton variant="secondary">Edit</AdminButton>
-            </Link>
-            {estimate?.status !== 'approved' ? (
+            <AdminButton variant="secondary" onClick={duplicate} disabled={!!busy}>
+              Duplicate to Calculator
+            </AdminButton>
+            {estimate?.status !== 'archived' ? (
+              <Link href={`/admin/finance/quotations/new?estimateId=${id}`}>
+                <AdminButton>Use in Quotation</AdminButton>
+              </Link>
+            ) : null}
+            {estimate?.status !== 'approved' && estimate?.status !== 'archived' ? (
               <AdminButton onClick={() => setStatus('approved')} disabled={!!busy}>
                 Approve
-              </AdminButton>
-            ) : null}
-            {estimate?.status === 'approved' ? (
-              <AdminButton onClick={() => setStatus('converted')} disabled={!!busy}>
-                Mark Converted
               </AdminButton>
             ) : null}
             {estimate?.status !== 'archived' ? (
@@ -123,7 +138,28 @@ export default function EstimateDetailPage({ params }: { params: Promise<{ id: s
               <span className="text-slate-400">Modules / Screens / APIs:</span>{' '}
               {String(estimate?.modules_count)} / {String(estimate?.screens_count)} / {String(estimate?.apis_count)}
             </p>
+            <p>
+              <span className="text-slate-400">Timeline:</span>{' '}
+              {estimate?.estimated_timeline
+                ? `${String(estimate.estimated_timeline).replace(/[^\d]/g, '') || estimate.estimated_timeline} weeks`
+                : '—'}
+            </p>
+            <p>
+              <span className="text-slate-400">Business objective:</span>
+            </p>
+            <p className="whitespace-pre-wrap">{String(estimate?.business_objective || '—')}</p>
+            <p>
+              <span className="text-slate-400">Scope summary:</span>
+            </p>
             <p className="whitespace-pre-wrap">{String(estimate?.scope_summary || 'No scope summary')}</p>
+            {estimate?.scope_of_work ? (
+              <>
+                <p>
+                  <span className="text-slate-400">Scope of work:</span>
+                </p>
+                <p className="whitespace-pre-wrap">{String(estimate.scope_of_work)}</p>
+              </>
+            ) : null}
           </div>
         </Panel>
         <Panel title="Cost Breakdown">
@@ -152,9 +188,42 @@ export default function EstimateDetailPage({ params }: { params: Promise<{ id: s
               <span className="text-slate-500">Expected profit</span>
               <span className="font-medium text-emerald-700">{money(estimate?.expected_profit)}</span>
             </div>
+            <p className="pt-2 text-xs text-slate-400">
+              Created by {String(estimate?.created_by_name || '—')}
+              {estimate?.created_at ? ` · ${new Date(String(estimate.created_at)).toLocaleString()}` : ''}
+            </p>
           </div>
         </Panel>
       </div>
+
+      <Panel title="Used in Quotations">
+        {quotations.length === 0 ? (
+          <p className="p-4 text-sm text-slate-500">Not used in any quotation yet.</p>
+        ) : (
+          <table className="min-w-full">
+            <thead>
+              <tr>
+                <Th>Quotation</Th>
+                <Th>Date</Th>
+                <Th>Status</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {quotations.map((row) => (
+                <tr key={String(row.id)}>
+                  <Td>
+                    <Link className="font-medium text-secondary" href={`/admin/finance/quotations/${row.id}`}>
+                      {String(row.quotation_number || 'Draft')}
+                    </Link>
+                  </Td>
+                  <Td>{row.quotation_date ? String(row.quotation_date) : '—'}</Td>
+                  <Td className="capitalize">{String(row.status || '').replaceAll('_', ' ')}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
 
       <Panel title="Team Allocation">
         <table className="min-w-full">

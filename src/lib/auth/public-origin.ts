@@ -1,10 +1,12 @@
 export const META_WHATSAPP_ONBOARD_BASE = 'https://business.facebook.com/messaging/whatsapp/onboard/';
 
-/** Meta-hosted Embedded Signup extras for Tech Provider WhatsApp Business app onboarding. */
+/** Standard Cloud API Embedded Signup. Existing WABA phone numbers stay selectable. */
 export const META_HOSTED_EMBEDDED_SIGNUP_EXTRAS = {
   version: 'v4',
   sessionInfoVersion: '3',
-  featureType: 'whatsapp_business_app_onboarding',
+  setup: {},
+  featureType: '',
+  features: [{ name: 'whatsapp_business_app_onboarding', enabled: false }],
 } as const;
 
 export function publicSiteOrigin() {

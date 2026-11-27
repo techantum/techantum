@@ -1,14 +1,13 @@
 import { q } from '@/lib/finance/db';
-import { overheadSnapshot } from './operational';
+import { monthlyOperationalTotal } from './operational';
 
 export async function costCenterDashboard() {
-  const [summary, recent, byStatus, overhead] = await Promise.all([
+  const [summary, recent, byStatus, monthlyOps] = await Promise.all([
     q<{
       total_estimates: string;
       draft_estimates: string;
       approved_estimates: string;
       estimated_count: string;
-      archived_estimates: string;
       avg_project_cost: string;
       total_resource_cost: string;
       total_operational_cost: string;
@@ -19,8 +18,7 @@ export async function costCenterDashboard() {
          COUNT(*)::text AS total_estimates,
          COUNT(*) FILTER (WHERE status = 'draft')::text AS draft_estimates,
          COUNT(*) FILTER (WHERE status = 'approved')::text AS approved_estimates,
-         COUNT(*) FILTER (WHERE status = 'estimated')::text AS estimated_count,
-         COUNT(*) FILTER (WHERE status = 'archived')::text AS archived_estimates,
+         COUNT(*) FILTER (WHERE status IN ('saved','estimated'))::text AS estimated_count,
          COALESCE(AVG(total_internal_cost) FILTER (WHERE status <> 'archived'), 0)::text AS avg_project_cost,
          COALESCE(SUM(resource_cost) FILTER (WHERE status <> 'archived'), 0)::text AS total_resource_cost,
          COALESCE(SUM(project_operational_cost) FILTER (WHERE status <> 'archived'), 0)::text AS total_operational_cost,
@@ -47,11 +45,10 @@ export async function costCenterDashboard() {
        GROUP BY status
        ORDER BY status`
     ),
-    overheadSnapshot(),
+    monthlyOperationalTotal(true),
   ]);
 
   const s = summary.rows[0];
-  const byCategory = overhead.by_category || {};
 
   return {
     totals: {
@@ -59,19 +56,11 @@ export async function costCenterDashboard() {
       draft_estimates: Number(s?.draft_estimates || 0),
       approved_estimates: Number(s?.approved_estimates || 0),
       estimated_count: Number(s?.estimated_count || 0),
-      archived_estimates: Number(s?.archived_estimates || 0),
       average_project_cost: Number(s?.avg_project_cost || 0),
       resource_cost: Number(s?.total_resource_cost || 0),
       operational_cost: Number(s?.total_operational_cost || 0),
       estimated_margin: Number(s?.avg_margin || 0),
-      monthly_operational_cost: overhead.monthly_overhead,
-      monthly_ops_items: overhead.monthly_ops_items,
-      monthly_resource_salaries: overhead.monthly_resource_salaries,
-      monthly_other_expenses: overhead.monthly_other_expenses,
-      operational_cost_per_hour: overhead.operational_cost_per_hour,
-      resource_employee_count: overhead.resource_employee_count,
-      total_annual_ctc: overhead.total_annual_ctc,
-      by_category: byCategory,
+      monthly_operational_cost: monthlyOps,
     },
     recent: recent.rows,
     by_status: byStatus.rows,

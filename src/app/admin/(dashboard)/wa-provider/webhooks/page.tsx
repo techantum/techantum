@@ -1,20 +1,28 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
-import AdminButton from '@/components/admin/AdminButton';
-import { ProviderShell, ProviderTable, StatusPill, Td, when } from '@/components/admin/wa-provider/ProviderUi';
+import { useClientWorkspace, WorkspaceRedirect } from '@/components/admin/wa-provider/client-workspace-context';
+import { ProviderShell, ProviderTable, StatusPill, Td, WaButton, WaPage, WaPanel, WaStats, when } from '@/components/admin/wa-provider/ProviderUi';
 
 export default function WebhooksPage() {
+  const clientId = useClientWorkspace()?.clientId || '';
   const [rows, setRows] = useState<any[]>([]);
   const [payload, setPayload] = useState<any>(null);
-  const load = () => fetch('/api/admin/wa-provider/webhooks').then((r) => r.json()).then((b) => setRows(b.rows || []));
-  useEffect(() => { load(); }, []);
+  const load = () => fetch(`/api/admin/wa-provider/webhooks?clientId=${encodeURIComponent(clientId)}`).then((r) => r.json()).then((b) => setRows(b.rows || []));
+  useEffect(() => { if (clientId) load(); }, [clientId]);
+  if (!clientId) return <WorkspaceRedirect />;
   return (
     <ProviderShell>
-      <AdminPageHeader title="Webhooks" description="Raw Meta events are persisted first, then processed asynchronously with idempotency." />
-      <AdminSection title="Webhook events">
+      <WaPage title="Webhooks" description="Meta events matched to this client by WhatsApp account or phone number." icon="ShareIcon" />
+      <WaStats
+        items={[
+          { label: 'Events', value: rows.length, icon: 'ShareIcon', tone: 'violet' },
+          { label: 'Processed', value: rows.filter((row) => String(row.processing_status).toUpperCase() === 'PROCESSED').length, icon: 'CheckCircleIcon', tone: 'green' },
+          { label: 'Pending', value: rows.filter((row) => ['RECEIVED', 'PROCESSING'].includes(String(row.processing_status).toUpperCase())).length, icon: 'ClockIcon', tone: 'amber' },
+          { label: 'Failed', value: rows.filter((row) => String(row.processing_status).toUpperCase() === 'FAILED').length, icon: 'ExclamationCircleIcon', tone: 'rose' },
+        ]}
+      />
+      <WaPanel title="Webhook events" description="Inspect the payload or reprocess an event." icon="ShareIcon">
         <ProviderTable
           columns={['Received', 'WABA', 'Event', 'Status', 'Attempts', 'Error', 'Actions']}
           rows={rows.map((row) => (
@@ -27,21 +35,21 @@ export default function WebhooksPage() {
               <Td className="text-xs text-rose-700">{row.error_message || '—'}</Td>
               <Td>
                 <div className="flex gap-2">
-                  <AdminButton size="sm" onClick={async () => {
-                    const res = await fetch(`/api/admin/wa-provider/webhooks/${row.id}/payload`, { method: 'POST' });
+                  <WaButton variant="ghost" onClick={async () => {
+                    const res = await fetch(`/api/admin/wa-provider/webhooks/${row.id}/payload`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId }) });
                     setPayload(await res.json());
-                  }}>Payload</AdminButton>
-                  <AdminButton size="sm" onClick={async () => { await fetch(`/api/admin/wa-provider/webhooks/${row.id}/reprocess`, { method: 'POST' }); load(); }}>Reprocess</AdminButton>
+                  }}>Payload</WaButton>
+                  <WaButton variant="ghost" onClick={async () => { await fetch(`/api/admin/wa-provider/webhooks/${row.id}/reprocess`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId }) }); load(); }}>Reprocess</WaButton>
                 </div>
               </Td>
             </tr>
           ))}
         />
-      </AdminSection>
+      </WaPanel>
       {payload && (
-        <AdminSection title="Payload viewer">
-          <pre className="text-xs overflow-auto rounded-lg bg-slate-950 text-slate-100 p-3 max-h-80">{JSON.stringify(payload, null, 2)}</pre>
-        </AdminSection>
+        <WaPanel title="Payload viewer" icon="CodeBracketIcon">
+          <pre className="max-h-80 overflow-auto rounded-xl bg-slate-950 p-3 text-xs text-slate-100">{JSON.stringify(payload, null, 2)}</pre>
+        </WaPanel>
       )}
     </ProviderShell>
   );

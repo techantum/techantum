@@ -33,8 +33,23 @@ function monthlyShare(annualCents: number) {
   return Math.round(annualCents / 12);
 }
 
-/** Telangana professional tax on monthly gross, matching the Hyderabad payslip. */
-export function professionalTaxCents(monthlyGrossCents: number) {
+export type ProfessionalTaxMode = 'telangana_slabs' | 'fixed' | 'none';
+
+export type ProfessionalTaxOptions = {
+  mode?: ProfessionalTaxMode;
+  /** Used when mode is `fixed`. Amount in paise. */
+  fixedAmountCents?: number;
+};
+
+/** Professional tax on monthly gross. Default mode is Telangana slabs (Hyderabad payslip). */
+export function professionalTaxCents(monthlyGrossCents: number, options?: ProfessionalTaxOptions) {
+  const mode = options?.mode || 'telangana_slabs';
+  if (mode === 'none') return 0;
+  if (mode === 'fixed') {
+    const amount = Math.round(options?.fixedAmountCents || 0);
+    if (!Number.isFinite(amount) || amount < 0) return 0;
+    return amount;
+  }
   if (monthlyGrossCents <= 1_500_000) return 0;
   if (monthlyGrossCents <= 2_000_000) return 15_000;
   return 20_000;

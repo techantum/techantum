@@ -1,20 +1,27 @@
 import { createAdminClient } from '@/lib/supabase/admin';
 import { writeAuditLog } from '../audit';
+import { backfillSiteInbox } from './site-inbox-sync';
+import { resolveDateRange } from '../date-range';
 import { scorePlatformHealth } from '../health';
 import { MetaWhatsAppService } from '../meta/service';
 import { readClientCredential } from '../credentials';
 import { persistMetaPhoneFields } from '../phone-status';
 import { mapMetaTemplateStatus } from '../template-validation';
+import type { DateRangeKey } from '../types';
 
-export async function listClients(filters: { q?: string; status?: string; page?: number; pageSize?: number }) {
+export async function listClients(filters: { q?: string; status?: string; page?: number; pageSize?: number; health?: string; connection?: string; onboarding?: string; sort?: string }) {
   const supabase = createAdminClient();
   const page = Math.max(filters.page || 1, 1);
   const pageSize = Math.min(filters.pageSize || 25, 100);
   const from = (page - 1) * pageSize;
-  let query = supabase.from('wa_clients').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(from, from + pageSize - 1);
-  if (filters.status && filters.status !== 'ALL') {
+  let query = supabase.from('wa_clients').select('*', { count: 'exact' });
+  query = filters.sort === 'name' ? query.order('name', { ascending: true }) : query.order('created_at', { ascending: false });
+  query = query.range(from, from + pageSize - 1);
+  if (filters.status === 'ALL') {
+    query = query.neq('status', 'ARCHIVED');
+  } else if (filters.status && filters.status !== 'ALL') {
     if (filters.status === 'ONBOARDED') {
-      query = query.or('meta_connection_status.eq.CONNECTED,onboarding_status.eq.COMPLETED');
+      query = query.or('meta_connection_status.eq.CONNECTED,meta_connection_status.eq.WABA_LINKED,onboarding_status.eq.COMPLETED');
     } else if (filters.status === 'ATTENTION') {
       query = query.in('status', ['ATTENTION']).or('platform_health.in.(ATTENTION,CRITICAL)');
     } else {
@@ -23,6 +30,12 @@ export async function listClients(filters: { q?: string; status?: string; page?:
   } else {
     query = query.or('meta_connection_status.eq.CONNECTED,onboarding_status.eq.COMPLETED,status.eq.ACTIVE');
   }
+  if (filters.health && filters.health !== 'ALL') query = query.eq('platform_health', filters.health);
+  if (filters.onboarding && filters.onboarding !== 'ALL') query = query.eq('onboarding_status', filters.onboarding);
+  if (filters.connection === 'CONNECTED') query = query.eq('meta_connection_status', 'CONNECTED');
+  else if (filters.connection === 'DISCONNECTED') query = query.eq('meta_connection_status', 'DISCONNECTED');
+  else if (filters.connection === 'RESTRICTED') query = query.in('meta_connection_status', ['RESTRICTED', 'BANNED']);
+  else if (filters.connection === 'PENDING') query = query.in('meta_connection_status', ['PENDING', 'AUTHORIZED', 'WABA_LINKED', 'ONBOARDING']);
   if (filters.q) {
     const q = filters.q.trim();
     query = query.or(`name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%,meta_business_id.ilike.%${q}%`);
@@ -315,6 +328,67 @@ export async function syncClientFromMeta(clientId: string, actorId?: string) {
     await supabase.from('wa_business_accounts').update({ last_synced_at: new Date().toISOString() }).eq('id', waba.id);
   }
   await supabase.from('wa_clients').update({ last_synced_at: new Date().toISOString(), last_api_activity_at: new Date().toISOString() }).eq('id', clientId);
+  await backfillSiteInbox(clientId).catch(() => undefined);
   await refreshClientHealth(clientId);
   await writeAuditLog({ clientId, actorUserId: actorId, action: 'client.synced', resourceType: 'wa_client', resourceId: clientId });
+}
+
+export async function getClientWorkspace(clientId: string, range: DateRangeKey = 'last_30') {
+  const base = await getClient(clientId);
+  if (!base?.client) return null;
+  const { start, end } = resolveDateRange(range);
+  const supabase = createAdminClient();
+  const [messages, audits, alertCount, conversationCount] = await Promise.all([
+    supabase.from('wa_messages').select('status,direction,created_at').eq('client_id', clientId).gte('created_at', start).lte('created_at', end),
+    supabase.from('wa_audit_logs').select('id,action,resource_type,created_at').eq('client_id', clientId).order('created_at', { ascending: false }).limit(8),
+    supabase.from('wa_alerts').select('id', { count: 'exact', head: true }).eq('client_id', clientId).neq('status', 'RESOLVED'),
+    supabase.from('wa_conversations').select('id', { count: 'exact', head: true }).eq('client_id', clientId),
+  ]);
+  const outbound = (messages.data || []).filter((row) => row.direction !== 'INBOUND');
+  const rangeStats = {
+    sent: outbound.length,
+    delivered: outbound.filter((row) => ['DELIVERED', 'READ'].includes(row.status)).length,
+    read: outbound.filter((row) => row.status === 'READ').length,
+    failed: outbound.filter((row) => row.status === 'FAILED').length,
+  };
+  const days: Record<string, { date: string; sent: number; delivered: number; read: number; failed: number }> = {};
+  const cursor = new Date(start);
+  const endDate = new Date(end);
+  while (cursor <= endDate) {
+    const key = cursor.toISOString().slice(0, 10);
+    days[key] = { date: key.slice(5), sent: 0, delivered: 0, read: 0, failed: 0 };
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  for (const row of outbound) {
+    const key = String(row.created_at).slice(0, 10);
+    const bucket = days[key];
+    if (!bucket) continue;
+    bucket.sent += 1;
+    if (['DELIVERED', 'READ'].includes(row.status)) bucket.delivered += 1;
+    if (row.status === 'READ') bucket.read += 1;
+    if (row.status === 'FAILED') bucket.failed += 1;
+  }
+  const activity = [
+    { id: 'created', title: 'Account created', detail: 'WhatsApp Business workspace set up.', at: base.client.created_at as string },
+    ...(base.client.last_synced_at
+      ? [{ id: 'sync', title: 'Meta sync', detail: 'Workspace synchronized from Meta.', at: base.client.last_synced_at as string }]
+      : []),
+    ...(audits.data || []).map((log) => ({
+      id: log.id as string,
+      title: String(log.action || 'Activity').replace(/[._]/g, ' '),
+      detail: String(log.resource_type || 'Workspace event'),
+      at: log.created_at as string,
+    })),
+  ]
+    .filter((item) => item.at)
+    .sort((a, b) => +new Date(b.at) - +new Date(a.at))
+    .slice(0, 6);
+  return {
+    ...base,
+    rangeStats,
+    series: Object.values(days),
+    activity,
+    openAlerts: alertCount.count || 0,
+    conversations: conversationCount.count || 0,
+  };
 }

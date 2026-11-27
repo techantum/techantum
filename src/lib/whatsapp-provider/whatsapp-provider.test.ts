@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { validateTemplateDraft, mapMetaTemplateStatus, extractTemplateVariables } from './template-validation.ts';
-import { normalizeWebhookPayload, shouldAdvanceMessageStatus, verifyMetaSignature, webhookEventKey } from './webhook-parser.ts';
+import { extractPartnerOnboardings, normalizeWebhookPayload, shouldAdvanceMessageStatus, verifyMetaSignature, webhookEventKey } from './webhook-parser.ts';
 import { scorePlatformHealth } from './health.ts';
 import { persistMetaPhoneFields, resolveMetaPhoneState } from './phone-status.ts';
 import { assertTenant, clientHasPermission, providerHasPermission } from './permissions.ts';
@@ -71,6 +71,58 @@ describe('webhook parser', () => {
     assert.equal(events[0].eventType, 'message.inbound');
     assert.equal(events[0].text, 'hello');
     assert.equal(events[1].messageStatus, 'DELIVERED');
+  });
+
+  it('normalizes business-app history and message echoes', () => {
+    const events = normalizeWebhookPayload({
+      entry: [
+        {
+          id: 'WABA1',
+          changes: [
+            {
+              field: 'history',
+              value: {
+                metadata: { phone_number_id: 'PN1' },
+                history: [{ threads: [{ id: '9198', messages: [{ from: '9198', id: 'wamid.h', timestamp: '3', type: 'text', text: { body: 'old' } }] }] }],
+                message_echoes: [{ to: '9198', id: 'wamid.e', timestamp: '4', type: 'text', text: { body: 'reply' } }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(events[0].eventType, 'message.echo');
+    assert.equal(events[0].text, 'reply');
+    assert.equal(events[1].eventType, 'message.inbound');
+    assert.equal(events[1].contactPhone, '9198');
+    assert.equal(events[1].text, 'old');
+  });
+
+  it('reads the customer WABA from a Meta PARTNER_ADDED webhook', () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: 'PARTNER_BIZ',
+          changes: [
+            {
+              field: 'account_update',
+              value: {
+                event: 'PARTNER_ADDED',
+                waba_info: { waba_id: '495709166956424', owner_business_id: '942647313864044' },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const notices = extractPartnerOnboardings(payload);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].wabaId, '495709166956424');
+    assert.equal(notices[0].ownerBusinessId, '942647313864044');
+    const events = normalizeWebhookPayload(payload);
+    assert.equal(events[0].eventType, 'account.partner_added');
+    assert.equal(events[0].wabaId, '495709166956424');
   });
 
   it('does not let out-of-order statuses downgrade READ', () => {

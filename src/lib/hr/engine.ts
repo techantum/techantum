@@ -70,6 +70,9 @@ export type AttendanceTotals = {
   unpaidLeave: number;
 };
 
+/** Fixed day count for per-day salary and LOP (common Indian payroll practice). */
+export const SALARY_DAY_DIVISOR = 30;
+
 export type PayResult = {
   monthlyGrossCents: number;
   companyWorkingDays: number;
@@ -315,10 +318,14 @@ export function calculatePay(input: {
   otherDeductionCents?: number;
   professionalTaxCents?: number;
   pfCents?: number;
+  /** Defaults to {@link SALARY_DAY_DIVISOR} (30). */
+  salaryDayDivisor?: number;
 }): PayResult {
   const company = input.companyWorkingDays;
   if (!Number.isInteger(company) || company < 0) throw new PayrollCalcError('Working days are invalid');
   if (input.monthlyGrossCents < 0) throw new PayrollCalcError('Monthly gross salary cannot be negative');
+  const divisor = input.salaryDayDivisor ?? SALARY_DAY_DIVISOR;
+  if (!Number.isInteger(divisor) || divisor <= 0) throw new PayrollCalcError('Salary day divisor is invalid');
   const eligibleUnits = units(input.eligibleWorkingDays);
   const payableUnits = units(input.workedDays) + units(input.allowedPaidDays);
   const lopUnits = units(input.lopDays);
@@ -331,15 +338,22 @@ export function calculatePay(input: {
   const pf = input.pfCents || 0;
   if (additional < 0 || other < 0 || tax < 0 || pf < 0) throw new PayrollCalcError('Deductions and earnings cannot be negative');
 
-  const share = (dayUnits: number) => {
+  /** Mid-month joiner ceiling still tracks eligible working days vs the company calendar. */
+  const workingShare = (dayUnits: number) => {
     if (company === 0) return 0;
     return roundDiv(BigInt(input.monthlyGrossCents) * BigInt(dayUnits), BigInt(company) * BigInt(DAY));
   };
-  const prorated = share(eligibleUnits);
-  const grossPayable = share(payableUnits);
-  const lopDeduction = share(lopUnits);
+  /** LOP (and display per-day) use the fixed 30-day salary divisor. */
+  const salaryShare = (dayUnits: number) =>
+    roundDiv(BigInt(input.monthlyGrossCents) * BigInt(dayUnits), BigInt(divisor) * BigInt(DAY));
+
+  const prorated = workingShare(eligibleUnits);
+  const lopDeduction = salaryShare(lopUnits);
+  const pendingUnits = eligibleUnits - payableUnits - lopUnits;
+  const pendingDeduction = workingShare(pendingUnits);
+  const grossPayable = Math.max(0, prorated - lopDeduction - pendingDeduction);
   const net = grossPayable + additional - other - tax - pf;
-  const perDay = company === 0 ? 0 : roundDiv(BigInt(input.monthlyGrossCents), BigInt(company));
+  const perDay = roundDiv(BigInt(input.monthlyGrossCents), BigInt(divisor));
   return {
     monthlyGrossCents: input.monthlyGrossCents,
     companyWorkingDays: company,

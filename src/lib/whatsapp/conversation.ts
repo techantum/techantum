@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin';
+import { mirrorSiteChatMessage } from '@/lib/whatsapp-provider/services/site-inbox-sync';
 import { normalizeWhatsAppNumber } from '@/lib/ops/phone';
 import { normalizeLeadStage } from './pipeline';
 import type {
@@ -138,6 +139,16 @@ export async function saveInboundMessage(input: {
 
   if (error || !data) throw new Error(error?.message || 'Failed to save inbound message');
 
+  await mirrorSiteChatMessage({
+    phone: input.inbound.from,
+    name: input.inbound.profile_name,
+    wamid: input.inbound.whatsapp_message_id,
+    direction: 'INBOUND',
+    type: input.inbound.type,
+    text,
+    status: 'RECEIVED',
+  }).catch(() => undefined);
+
   await supabase
     .from('whatsapp_conversations')
     .update({ last_inbound_at: new Date().toISOString(), followup_count: 0 })
@@ -173,6 +184,19 @@ export async function saveOutboundMessage(input: {
     .single();
 
   if (error || !data) throw new Error(error?.message || 'Failed to save outbound message');
+
+  const { data: contact } = await supabase.from('whatsapp_contacts').select('phone_number,profile_name,first_name').eq('id', input.contactId).maybeSingle();
+  if (contact?.phone_number) {
+    await mirrorSiteChatMessage({
+      phone: contact.phone_number,
+      name: contact.profile_name || contact.first_name,
+      wamid: input.providerMessageId,
+      direction: 'OUTBOUND',
+      type: input.messageType || 'text',
+      text: input.text,
+      status: input.providerMessageId ? 'SENT' : 'FAILED',
+    }).catch(() => undefined);
+  }
 
   await supabase
     .from('whatsapp_conversations')

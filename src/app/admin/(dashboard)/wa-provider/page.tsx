@@ -3,11 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
-import AdminStatCard from '@/components/admin/AdminStatCard';
-import AdminField, { adminSelectClass } from '@/components/admin/AdminField';
-import { ProviderLink, ProviderShell, ProviderTable, StatusPill, Td, when } from '@/components/admin/wa-provider/ProviderUi';
+import { ProviderLink, ProviderShell, ProviderTable, StatusPill, Td, WaPage, WaPanel, WaSelect, WaStats, when } from '@/components/admin/wa-provider/ProviderUi';
 
 type Dashboard = {
   cards: Record<string, number>;
@@ -52,41 +48,33 @@ export default function WaProviderDashboardPage() {
 
   return (
     <ProviderShell>
-      <AdminPageHeader
-        title="WhatsApp Business Provider"
-        description="Onboarded client accounts, quality, templates and operational health. Clients complete setup on the website."
+      <WaPage
+        title="Overview"
+        description="Onboarded client accounts, quality, templates and operational health."
+        icon="Squares2X2Icon"
+        action={<WaSelect label="Range:" value={range} onChange={setRange} options={RANGES.map(([id, label]) => ({ value: id, label }))} />}
       />
-
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <AdminField label="Date range">
-          <select className={adminSelectClass} value={range} onChange={(e) => setRange(e.target.value)}>
-            {RANGES.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </AdminField>
-      </div>
 
       {error && <p className="text-sm text-rose-700">{error}</p>}
 
-      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
-        <AdminStatCard label="Clients" value={cards?.totalClients ?? '—'} hint={`${cards?.activeClients ?? 0} active`} icon="BuildingOffice2Icon" />
-        <AdminStatCard label="WABAs" value={cards?.totalWabas ?? '—'} icon="IdentificationIcon" accent="blue" />
-        <AdminStatCard label="Active numbers" value={cards?.activePhones ?? '—'} icon="PhoneIcon" accent="green" />
-        <AdminStatCard label="Messages today" value={cards?.messagesToday ?? '—'} hint={`${cards?.messagesMonth ?? 0} this month`} icon="ChatBubbleBottomCenterTextIcon" accent="violet" />
-        <AdminStatCard label="Delivery rate" value={data ? `${data.performance.deliveryRate}%` : '—'} hint={`${data?.performance.failed ?? 0} failed`} icon="ChartBarIcon" accent="amber" />
-      </div>
-      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
-        <AdminStatCard label="Sent" value={data?.performance.sent ?? '—'} />
-        <AdminStatCard label="Delivered" value={data?.performance.delivered ?? '—'} accent="green" />
-        <AdminStatCard label="Read" value={data?.performance.read ?? '—'} accent="blue" />
-        <AdminStatCard label="Templates pending" value={cards?.templatesPending ?? '—'} accent="amber" />
-        <AdminStatCard label="API / webhook errors" value={cards?.apiWebhookErrors ?? '—'} accent="rose" />
-      </div>
+      <WaStats
+        items={[
+          { label: 'Clients', value: cards?.totalClients ?? '—', hint: `${cards?.activeClients ?? 0} active`, icon: 'BuildingOffice2Icon', tone: 'violet' },
+          { label: 'WABAs', value: cards?.totalWabas ?? '—', icon: 'IdentificationIcon', tone: 'sky' },
+          { label: 'Active numbers', value: cards?.activePhones ?? '—', icon: 'PhoneIcon', tone: 'green' },
+          { label: 'Messages today', value: cards?.messagesToday ?? '—', hint: `${cards?.messagesMonth ?? 0} this month`, icon: 'ChatBubbleBottomCenterTextIcon', tone: 'violet' },
+        ]}
+      />
+      <WaStats
+        items={[
+          { label: 'Delivery rate', value: data ? `${data.performance.deliveryRate}%` : '—', hint: `${data?.performance.failed ?? 0} failed`, icon: 'ChartBarIcon', tone: 'amber' },
+          { label: 'Sent', value: data?.performance.sent ?? '—', icon: 'PaperAirplaneIcon', tone: 'violet' },
+          { label: 'Delivered', value: data?.performance.delivered ?? '—', icon: 'CheckCircleIcon', tone: 'green' },
+          { label: 'Read', value: data?.performance.read ?? '—', icon: 'EyeIcon', tone: 'sky' },
+        ]}
+      />
 
-      <AdminSection title="Needs Attention" description="Operational issues that should be reviewed without opening Meta Business Manager." accent="amber">
+      <WaPanel title="Needs Attention" description="Operational issues that should be reviewed without opening Meta Business Manager." icon="ExclamationCircleIcon">
         <ProviderTable
           columns={['Client', 'Issue', 'Severity', 'Since', 'Action']}
           empty="No open issues."
@@ -99,17 +87,17 @@ export default function WaProviderDashboardPage() {
               </Td>
               <Td>{when(row.since)}</Td>
               <Td>
-                <Link href="/admin/wa-provider/alerts" className="text-indigo-700 hover:underline">
+                <Link href={row.clientId ? `/admin/wa-provider/clients/${row.clientId}/alerts` : '/admin/wa-provider/clients'} className="font-semibold text-[#6d4aff]">
                   View
                 </Link>
               </Td>
             </tr>
           ))}
         />
-      </AdminSection>
+      </WaPanel>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <AdminSection title="Message Performance">
+        <WaPanel title="Message Performance" icon="ChartBarIcon">
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data?.series || []}>
@@ -125,8 +113,8 @@ export default function WaProviderDashboardPage() {
               </LineChart>
             </ResponsiveContainer>
           </div>
-        </AdminSection>
-        <AdminSection title="Account Health" description="Phone quality distribution. This is platform monitoring, not an official Meta score.">
+        </WaPanel>
+        <WaPanel title="Account Health" description="Phone quality distribution. This is platform monitoring, not an official Meta score." icon="HeartIcon">
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -140,8 +128,8 @@ export default function WaProviderDashboardPage() {
               </PieChart>
             </ResponsiveContainer>
           </div>
-        </AdminSection>
-        <AdminSection title="Template Overview">
+        </WaPanel>
+        <WaPanel title="Template Overview" icon="DocumentDuplicateIcon">
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={templateData}>
@@ -153,8 +141,8 @@ export default function WaProviderDashboardPage() {
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </AdminSection>
-        <AdminSection title="Client Usage">
+        </WaPanel>
+        <WaPanel title="Client Usage" icon="UserGroupIcon">
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data?.clientUsage || []} layout="vertical">
@@ -166,7 +154,7 @@ export default function WaProviderDashboardPage() {
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </AdminSection>
+        </WaPanel>
       </div>
     </ProviderShell>
   );

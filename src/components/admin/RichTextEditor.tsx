@@ -1,6 +1,5 @@
 'use client';
 
-import TiptapLink from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -48,8 +47,10 @@ function toEditorHtml(value: string): string {
 export default function RichTextEditor({ value, onChange, placeholder, compact }: RichTextEditorProps) {
   const editor = useEditor({
     extensions: [
-      StarterKit,
-      TiptapLink.configure({ openOnClick: false, autolink: true }),
+      StarterKit.configure({
+        // StarterKit already ships Link — configure it here (avoid duplicate extension warn).
+        link: { openOnClick: false, autolink: true },
+      }),
       Placeholder.configure({ placeholder: placeholder || 'Write here…' }),
     ],
     content: toEditorHtml(value),

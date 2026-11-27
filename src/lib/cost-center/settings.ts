@@ -16,6 +16,8 @@ const NUMERIC_FIELDS = [
   'complexity_enterprise_factor',
   'working_days_per_month',
   'productive_hours_per_day',
+  'ops_resource_count',
+  'ops_utilization_pct',
 ] as const;
 
 export async function getSettings(): Promise<CostCenterSettings> {
@@ -36,11 +38,19 @@ export async function updateSettings(input: Record<string, unknown>, userId: str
       if (!Number.isFinite(num) || num < 0) {
         throw new FinanceValidationError(`Invalid value for ${key}`);
       }
+      if (key === 'ops_resource_count' && num < 0.01) {
+        throw new FinanceValidationError('Resource count must be at least 0.01');
+      }
+      if (key === 'ops_utilization_pct' && (num < 1 || num > 100)) {
+        throw new FinanceValidationError('Utilization must be between 1 and 100');
+      }
       values.push(num);
       sets.push(`${key} = $${values.length}`);
     }
     if ('overhead_formula' in input) {
-      values.push(String(input.overhead_formula || 'monthly_ops / (working_days * productive_hours)'));
+      values.push(
+        String(input.overhead_formula || 'monthly_ops / (resources × hours_per_person × utilization)')
+      );
       sets.push(`overhead_formula = $${values.length}`);
     }
     if ('currency' in input) {

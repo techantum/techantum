@@ -34,8 +34,8 @@ export function TypePill({ children }: { children: ReactNode }) {
 
 export function StatusBadge({ value }: { value?: string | null }) {
   const v = String(value || '').toLowerCase();
-  const ok = ['paid', 'finalized', 'active', 'sent', 'uploaded', 'enabled'].includes(v);
-  const bad = ['overdue', 'cancelled', 'reversed', 'inactive', 'suspended', 'archived'].includes(v);
+  const ok = ['paid', 'finalized', 'active', 'sent', 'uploaded', 'enabled', 'accepted', 'converted_to_invoice'].includes(v);
+  const bad = ['overdue', 'cancelled', 'reversed', 'inactive', 'suspended', 'archived', 'rejected', 'expired'].includes(v);
   const warn = ['partially_paid', 'draft', 'pending', 'unpaid'].includes(v);
   const tone = ok ? 'bg-emerald-50 text-emerald-600' : bad ? 'bg-rose-50 text-rose-600' : warn ? 'bg-amber-50 text-amber-700' : 'bg-sky-50 text-sky-700';
   const label = (v || '—').replace(/_/g, ' ');

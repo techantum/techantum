@@ -53,10 +53,16 @@ function FacebookCallbackInner() {
       }
 
       const { data: sessionData } = await supabase.auth.getUser();
-      const isWhatsAppOnboard = state.startsWith('waonboard_') || (Boolean(sessionData.user) && !state.startsWith('site_'));
-      if (isWhatsAppOnboard) {
+      const isSiteLogin = state.startsWith('site_');
+      const isPortalOnboard = state.startsWith('waonboard_') && Boolean(sessionData.user);
+      const isSharedOnboard =
+        !isSiteLogin &&
+        !isPortalOnboard &&
+        (state.startsWith('waonboard_') || Boolean(wabaId) || Boolean(phoneNumberId) || Boolean(businessId) || Boolean(code || accessToken));
+      if (isPortalOnboard || isSharedOnboard) {
         const mode = state.includes('_existing_') ? 'existing' : 'new';
-        const res = await fetch('/api/public/wa-onboard/connect', {
+        const endpoint = isPortalOnboard ? '/api/public/wa-onboard/connect' : '/api/public/wa-onboard/hosted-return';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ accessToken, code, state, wabaId, phoneNumberId, businessId, mode, source: 'redirect' }),

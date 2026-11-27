@@ -4,6 +4,7 @@ import { getMetaProviderConfig } from '../config';
 import { createAlert, notify } from '../audit';
 import { normalizeWebhookPayload, verifyMetaSignature, webhookEventKey, shouldAdvanceMessageStatus } from '../webhook-parser';
 import { refreshClientHealth } from './clients';
+import { importSharedWaba } from './partner-import';
 
 export function verifyProviderWebhook(mode: string | null, token: string | null, challenge: string | null) {
   const expected = getMetaProviderConfig().webhookVerifyToken;
@@ -55,6 +56,36 @@ export async function ingestWebhook(rawBody: string, signature: string | null) {
 
   after(() => processWebhookEvent(inserted.id));
   return { ok: true, status: 200 };
+}
+
+export async function recordProviderWebhook(rawBody: string, payload: Record<string, unknown>) {
+  const eventKey = webhookEventKey(payload, rawBody);
+  const supabase = createAdminClient();
+  const existing = await supabase.from('wa_webhook_events').select('id').eq('event_key', eventKey).maybeSingle();
+  if (existing.data) return { duplicate: true };
+
+  const first = normalizeWebhookPayload(payload)[0];
+  const clientId = first ? await resolveClientId(first.wabaId, first.phoneNumberId) : null;
+  const { data: inserted, error } = await supabase
+    .from('wa_webhook_events')
+    .insert({
+      client_id: clientId,
+      waba_id: first?.wabaId || null,
+      phone_number_id: first?.phoneNumberId || null,
+      event_key: eventKey,
+      event_type: first?.eventType || 'unknown',
+      payload_json: payload,
+      signature_valid: true,
+      processing_status: 'RECEIVED',
+    })
+    .select('id')
+    .single();
+  if (error) {
+    if (/duplicate|unique/i.test(error.message)) return { duplicate: true };
+    throw new Error(error.message);
+  }
+  await processWebhookEvent(inserted.id);
+  return { duplicate: false, id: inserted.id };
 }
 
 export async function processWebhookEvent(eventId: string) {
@@ -155,13 +186,17 @@ async function applyNormalizedEvent(event: ReturnType<typeof normalizeWebhookPay
     }
   }
 
+  if (event.eventType === 'account.partner_added' && event.wabaId) {
+    await importSharedWaba({ wabaId: event.wabaId, ownerBusinessId: event.ownerBusinessId, event: event.accountEvent || 'PARTNER_ADDED' });
+  }
+
   if (event.eventType.startsWith('account.')) {
     await createAlert({
       clientId,
       type: 'ACCOUNT_FLAGGED',
       severity: 'WARNING',
       title: 'WhatsApp account update received',
-      description: event.eventType,
+      description: event.accountEvent || event.eventType,
     });
   }
 
@@ -191,6 +226,7 @@ async function applyMessageEvent(event: ReturnType<typeof normalizeWebhookPayloa
 
   const ts = event.timestamp ? new Date(Number(event.timestamp) * 1000).toISOString() : new Date().toISOString();
   if (!existing) {
+    if (!resolvedClient) return;
     const { data: created } = await supabase
       .from('wa_messages')
       .insert({
@@ -220,8 +256,9 @@ async function applyMessageEvent(event: ReturnType<typeof normalizeWebhookPayloa
         meta_timestamp: ts,
         payload_reference: webhookEventId,
       });
-      if (event.messageStatus === 'RECEIVED' && resolvedClient) {
-        await upsertConversation(resolvedClient, contactId, phoneRow?.id || null, event.text || '');
+      if (resolvedClient && contactId) {
+        const conversationId = await upsertConversation(resolvedClient, contactId, phoneRow?.id || null, event.text || event.messageType || '');
+        if (conversationId) await supabase.from('wa_messages').update({ conversation_id: conversationId }).eq('id', created.id);
       }
     }
     return;
@@ -257,7 +294,7 @@ async function applyMessageEvent(event: ReturnType<typeof normalizeWebhookPayloa
 
 async function upsertConversation(clientId: string, contactId: string | null, phoneId: string | null, preview: string) {
   const supabase = createAdminClient();
-  if (!contactId) return;
+  if (!contactId) return null;
   const existing = await supabase.from('wa_conversations').select('id,unread_count').eq('client_id', clientId).eq('contact_id', contactId).maybeSingle();
   if (existing.data?.id) {
     await supabase
@@ -269,17 +306,22 @@ async function upsertConversation(clientId: string, contactId: string | null, ph
         status: 'OPEN',
       })
       .eq('id', existing.data.id);
-    return;
+    return existing.data.id as string;
   }
-  await supabase.from('wa_conversations').insert({
-    client_id: clientId,
-    contact_id: contactId,
-    phone_number_id: phoneId,
-    status: 'OPEN',
-    unread_count: 1,
-    last_message_at: new Date().toISOString(),
-    last_message_preview: preview.slice(0, 180),
-  });
+  const inserted = await supabase
+    .from('wa_conversations')
+    .insert({
+      client_id: clientId,
+      contact_id: contactId,
+      phone_number_id: phoneId,
+      status: 'OPEN',
+      unread_count: 1,
+      last_message_at: new Date().toISOString(),
+      last_message_preview: preview.slice(0, 180),
+    })
+    .select('id')
+    .single();
+  return inserted.data?.id || null;
 }
 
 export function maskWebhookPayload(payload: unknown): unknown {

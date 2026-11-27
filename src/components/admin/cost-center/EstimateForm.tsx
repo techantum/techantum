@@ -5,26 +5,22 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import AdminAlert from '@/components/admin/AdminAlert';
 import AdminButton from '@/components/admin/AdminButton';
-import Icon from '@/components/ui/AppIcon';
-import {
-  CcBadge,
-  CcBreadcrumb,
-  CcShell,
-  Field,
-  Panel,
-  SummaryRow,
-  Td,
-  Th,
-  inputClass,
-  money,
-  pct,
-} from './ui';
-import { STATUS_LABELS } from '@/lib/cost-center/types';
+import AdminPageHeader from '@/components/admin/AdminPageHeader';
+import { CcShell, Field, Panel, Td, Th, inputClass, money, pct, CcBadge } from './ui';
+import { DEFAULT_ROLES, STATUS_LABELS } from '@/lib/cost-center/types';
 
 type Lookups = {
   clients: { id: string; name: string; client_code?: string }[];
   projects: { id: string; project_name: string; project_code?: string; client_id?: string; client_name?: string }[];
-  employees: { id: string; full_name: string; designation?: string; employee_code?: string }[];
+  employees: {
+    id: string;
+    full_name: string;
+    designation?: string | null;
+    employee_code?: string | null;
+    department?: string | null;
+    hourly_cost?: string | number;
+    annual_ctc?: string | null;
+  }[];
   roles: { role_key: string; role_label: string; hourly_cost: string }[];
   projectTypes: { id: string; name: string }[];
   overhead?: { operational_cost_per_hour: number; monthly_operational_cost: number };
@@ -48,6 +44,9 @@ type FormState = {
   project_id: string;
   project_type: string;
   scope_summary: string;
+  business_objective: string;
+  scope_of_work: string;
+  estimated_timeline: string;
   modules_count: string;
   screens_count: string;
   apis_count: string;
@@ -81,6 +80,9 @@ const emptyForm = (): FormState => ({
   project_id: '',
   project_type: '',
   scope_summary: '',
+  business_objective: '',
+  scope_of_work: '',
+  estimated_timeline: '',
   modules_count: '0',
   screens_count: '0',
   apis_count: '0',
@@ -98,7 +100,16 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-export default function EstimateForm({ estimateId }: { estimateId?: string }) {
+export default function EstimateForm({
+  estimateId,
+  mode = 'edit',
+  duplicateMode = false,
+}: {
+  estimateId?: string;
+  mode?: 'edit' | 'calculator';
+  /** When true, load estimateId into calculator but save as a new estimate. */
+  duplicateMode?: boolean;
+}) {
   const router = useRouter();
   const [lookups, setLookups] = useState<Lookups | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -129,6 +140,9 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
           project_id: body.project_id || '',
           project_type: body.project_type || '',
           scope_summary: body.scope_summary || '',
+          business_objective: body.business_objective || '',
+          scope_of_work: body.scope_of_work || '',
+          estimated_timeline: body.estimated_timeline || '',
           modules_count: String(body.modules_count ?? 0),
           screens_count: String(body.screens_count ?? 0),
           apis_count: String(body.apis_count ?? 0),
@@ -138,11 +152,11 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
           additional_cost: String(body.additional_cost ?? 0),
           proposed_client_price: body.proposed_client_price != null ? String(body.proposed_client_price) : '',
           notes: body.notes || '',
-          status: body.status || 'draft',
+          status: duplicateMode ? 'draft' : body.status || 'draft',
           resources: (body.resources || []).map((r: Record<string, unknown>) => ({
             key: String(r.id || uid()),
-            role_key: String(r.role_key || ''),
-            role_label: String(r.role_label || ''),
+            role_key: String(r.role_key || 'other'),
+            role_label: String(r.role_label || 'Other'),
             employee_id: r.employee_id ? String(r.employee_id) : '',
             designation: r.designation ? String(r.designation) : '',
             hourly_cost: String(r.hourly_cost ?? 0),
@@ -166,7 +180,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
         setLoaded(true);
       })
       .catch(() => setError('Could not load estimate'));
-  }, [estimateId]);
+  }, [estimateId, duplicateMode]);
 
   const projects = useMemo(() => {
     if (!lookups) return [];
@@ -175,11 +189,14 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
   }, [lookups, form.client_id]);
 
   const payload = () => ({
-    estimate_name: form.estimate_name || '',
+    estimate_name: form.estimate_name || (mode === 'calculator' ? 'Calculator preview' : ''),
     client_id: form.client_id || null,
     project_id: form.project_id || null,
     project_type: form.project_type || null,
     scope_summary: form.scope_summary || null,
+    business_objective: form.business_objective || null,
+    scope_of_work: form.scope_of_work || null,
+    estimated_timeline: form.estimated_timeline || null,
     modules_count: Number(form.modules_count) || 0,
     screens_count: Number(form.screens_count) || 0,
     apis_count: Number(form.apis_count) || 0,
@@ -196,7 +213,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
       employee_id: r.employee_id || null,
       designation: r.designation || null,
       hourly_cost: Number(r.hourly_cost) || 0,
-      cost_overridden: r.cost_overridden,
+      cost_overridden: true,
       planned_hours: Number(r.planned_hours) || 0,
       allocation_pct: Number(r.allocation_pct) || 100,
     })),
@@ -215,13 +232,13 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
       return;
     }
     setPreview(body);
+    // Keep hourly under user control — preview must not overwrite typed rates.
     if (Array.isArray(body.resources)) {
       setForm((prev) => ({
         ...prev,
         resources: prev.resources.map((row, idx) => ({
           ...row,
-          hourly_cost: String(body.resources[idx]?.hourly_cost ?? row.hourly_cost),
-          designation: body.resources[idx]?.designation || row.designation,
+          designation: row.designation || body.resources[idx]?.designation || '',
         })),
       }));
     }
@@ -252,23 +269,20 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
+  const roleOptions = lookups?.roles?.length ? lookups.roles : [...DEFAULT_ROLES];
+
   const addResource = () => {
-    const role = lookups?.roles?.[0];
-    if (!role) {
-      setError('No HR roles with designation and CTC are available. Open Resource Rates and Sync from HR.');
-      return;
-    }
     setForm((prev) => ({
       ...prev,
       resources: [
         ...prev.resources,
         {
           key: uid(),
-          role_key: role.role_key,
-          role_label: role.role_label,
+          role_key: '',
+          role_label: '',
           employee_id: '',
           designation: '',
-          hourly_cost: String(role.hourly_cost),
+          hourly_cost: '0',
           cost_overridden: false,
           planned_hours: '0',
           allocation_pct: '100',
@@ -285,20 +299,48 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
   };
 
   const onRoleChange = (key: string, roleKey: string) => {
-    const role = lookups?.roles.find((r) => r.role_key === roleKey);
+    if (!roleKey) {
+      updateResource(key, { role_key: '', role_label: '' });
+      return;
+    }
+    const role = roleOptions.find((r) => r.role_key === roleKey);
+    const current = form.resources.find((r) => r.key === key);
+    // Role is optional label only when a payroll employee is selected.
+    if (current?.employee_id) {
+      updateResource(key, {
+        role_key: roleKey,
+        role_label: role?.role_label || roleKey,
+      });
+      return;
+    }
+    const hourlyEmpty = !current?.hourly_cost || Number(current.hourly_cost) === 0;
     updateResource(key, {
       role_key: roleKey,
       role_label: role?.role_label || roleKey,
-      hourly_cost: role ? String(role.hourly_cost) : '0',
-      cost_overridden: false,
+      ...(hourlyEmpty && role && 'hourly_cost' in role
+        ? { hourly_cost: String(role.hourly_cost), cost_overridden: false }
+        : {}),
     });
   };
 
   const onEmployeeChange = (key: string, employeeId: string) => {
+    if (!employeeId) {
+      updateResource(key, {
+        employee_id: '',
+        designation: '',
+        hourly_cost: '0',
+        cost_overridden: false,
+      });
+      return;
+    }
     const emp = lookups?.employees.find((e) => e.id === employeeId);
+    const current = form.resources.find((r) => r.key === key);
     updateResource(key, {
       employee_id: employeeId,
       designation: emp?.designation || '',
+      role_label: current?.role_label || emp?.designation || '',
+      hourly_cost: emp?.hourly_cost != null ? String(emp.hourly_cost) : '0',
+      cost_overridden: false,
     });
   };
 
@@ -309,8 +351,34 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
   const save = async (status?: string) => {
     setSaving(true);
     setError('');
-    const body = { ...payload(), status: status || form.status };
-    const url = estimateId ? `/api/admin/cost-center/estimates/${estimateId}` : '/api/admin/cost-center/estimates';
+    const nextStatus = status || form.status;
+    const asEstimate = nextStatus === 'saved';
+    if (!form.estimate_name.trim()) {
+      setSaving(false);
+      setError('Project name is required');
+      return;
+    }
+    if (asEstimate) {
+      if (!form.client_id) {
+        setSaving(false);
+        setError('Client is required to save as estimate');
+        return;
+      }
+      if (!form.scope_summary.trim()) {
+        setSaving(false);
+        setError('Scope summary is required');
+        return;
+      }
+    }
+    const body = {
+      ...payload(),
+      status: nextStatus,
+      save_as_estimate: asEstimate,
+      estimate_name: form.estimate_name.trim() || (nextStatus === 'draft' ? 'Draft estimate' : ''),
+    };
+    // Calculator / duplicate always creates a new record (preserves history)
+    const createNew = mode === 'calculator' || duplicateMode || !estimateId;
+    const url = createNew ? '/api/admin/cost-center/estimates' : `/api/admin/cost-center/estimates/${estimateId}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -326,61 +394,75 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
     router.refresh();
   };
 
-  const title = estimateId ? 'Edit Estimate' : 'New Estimate';
-  const scopeLen = form.scope_summary.length;
+  const title =
+    mode === 'calculator'
+      ? duplicateMode
+        ? 'Cost Calculator (duplicated estimate)'
+        : 'Cost Calculator'
+      : estimateId
+        ? 'Edit Estimate'
+        : 'New Estimate';
 
   return (
     <CcShell>
-      <CcBreadcrumb
-        items={[
-          { label: 'Cost Center', href: '/admin/cost-center' },
-          { label: 'Estimates', href: '/admin/cost-center/estimates' },
-          { label: title },
-        ]}
+      <AdminPageHeader
+        title={title}
+        backHref={mode === 'calculator' ? '/admin/cost-center' : '/admin/cost-center/estimates'}
+        action={
+          mode === 'calculator' ? (
+            <div className="flex flex-wrap gap-2">
+              <AdminButton variant="secondary" onClick={() => save('draft')} disabled={saving}>
+                {saving ? 'Saving…' : 'Save as Draft'}
+              </AdminButton>
+              <AdminButton onClick={() => save('saved')} disabled={saving}>
+                {saving ? 'Saving…' : 'Save as Estimate'}
+              </AdminButton>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <AdminButton variant="secondary" onClick={() => save()} disabled={saving}>
+                Save
+              </AdminButton>
+              <AdminButton onClick={() => save(form.status === 'draft' ? 'saved' : form.status)} disabled={saving}>
+                {saving ? 'Saving…' : 'Save & Recalculate'}
+              </AdminButton>
+            </div>
+          )
+        }
       />
-
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <h1 className="font-bricolage text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
-        <div className="flex flex-wrap gap-2">
-          <Link href="/admin/cost-center/estimates" className="btn-secondary">
-            Back
-          </Link>
-          <AdminButton variant="secondary" onClick={() => save('draft')} disabled={saving}>
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="DocumentArrowDownIcon" size={16} />
-              Save as Draft
-            </span>
-          </AdminButton>
-          <AdminButton variant="primary" onClick={() => save(form.status === 'draft' ? 'estimated' : form.status)} disabled={saving}>
-            {saving ? 'Saving…' : 'Save & Recalculate'}
-          </AdminButton>
-        </div>
-      </div>
 
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(300px,0.9fr)]">
+      <div className="grid gap-4 xl:grid-cols-[1.6fr_1fr]">
         <div className="space-y-4">
-          <Panel step={1} title="Project / Opportunity Details">
-            <div className="grid gap-3.5 p-4 md:grid-cols-2">
-              <Field label="Estimate Name" icon="DocumentTextIcon" required>
-                <input
-                  className={inputClass}
-                  value={form.estimate_name}
-                  onChange={(e) => setField('estimate_name', e.target.value)}
-                  placeholder="e.g. Corporate Website Redesign"
-                />
+          <Panel title="Project / Opportunity">
+            <div className="grid gap-3 p-4 md:grid-cols-2">
+              <Field label="Project Name">
+                <input className={inputClass} value={form.estimate_name} onChange={(e) => setField('estimate_name', e.target.value)} />
               </Field>
-              <Field label="Status" icon="FlagIcon">
-                <select className={inputClass} value={form.status} onChange={(e) => setField('status', e.target.value)}>
-                  {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Client (Client Master)" icon="UserGroupIcon">
+              {mode !== 'calculator' ? (
+                <Field label="Status">
+                  <select className={inputClass} value={form.status} onChange={(e) => setField('status', e.target.value)}>
+                    {Object.entries(STATUS_LABELS)
+                      .filter(([value]) => !['estimated', 'converted'].includes(value))
+                      .map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+              ) : (
+                <Field label="Complexity">
+                  <select className={inputClass} value={form.complexity} onChange={(e) => setField('complexity', e.target.value)}>
+                    <option value="simple">Simple</option>
+                    <option value="medium">Medium</option>
+                    <option value="complex">Complex</option>
+                    <option value="enterprise">Enterprise</option>
+                  </select>
+                </Field>
+              )}
+              <Field label="Client (Client Master)">
                 <select
                   className={inputClass}
                   value={form.client_id}
@@ -397,7 +479,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   ))}
                 </select>
               </Field>
-              <Field label="Project (Project Management)" icon="FolderIcon">
+              <Field label="Project / Opportunity (Project Management)">
                 <select className={inputClass} value={form.project_id} onChange={(e) => setField('project_id', e.target.value)}>
                   <option value="">Optional / opportunity</option>
                   {projects.map((p) => (
@@ -408,13 +490,12 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   ))}
                 </select>
               </Field>
-              <Field label="Project Type" icon="TagIcon">
+              <Field label="Project Type">
                 <input
                   className={inputClass}
                   list="cc-project-types"
                   value={form.project_type}
                   onChange={(e) => setField('project_type', e.target.value)}
-                  placeholder="Select or type"
                 />
                 <datalist id="cc-project-types">
                   {(lookups?.projectTypes || []).map((t) => (
@@ -422,31 +503,84 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   ))}
                 </datalist>
               </Field>
-              <Field label="Complexity" icon="AdjustmentsHorizontalIcon">
-                <select className={inputClass} value={form.complexity} onChange={(e) => setField('complexity', e.target.value)}>
-                  <option value="simple">Simple</option>
-                  <option value="medium">Medium</option>
-                  <option value="complex">Complex</option>
-                  <option value="enterprise">Enterprise</option>
-                </select>
-              </Field>
+              {mode !== 'calculator' ? (
+                <Field label="Complexity">
+                  <select className={inputClass} value={form.complexity} onChange={(e) => setField('complexity', e.target.value)}>
+                    <option value="simple">Simple</option>
+                    <option value="medium">Medium</option>
+                    <option value="complex">Complex</option>
+                    <option value="enterprise">Enterprise</option>
+                  </select>
+                </Field>
+              ) : (
+                <Field label="Estimated Timeline (weeks)">
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="numeric"
+                    className={inputClass}
+                    value={form.estimated_timeline}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^\d]/g, '');
+                      setField('estimated_timeline', raw);
+                    }}
+                    placeholder="e.g. 4"
+                  />
+                </Field>
+              )}
               <div className="md:col-span-2">
-                <Field label="Scope Summary" icon="Bars3BottomLeftIcon" hint={`${Math.min(scopeLen, 500)}/500`}>
+                <Field label="Scope Summary">
                   <textarea
-                    className={`${inputClass} min-h-[120px]`}
-                    maxLength={500}
+                    className={`${inputClass} min-h-[90px]`}
                     value={form.scope_summary}
-                    onChange={(e) => setField('scope_summary', e.target.value.slice(0, 500))}
-                    placeholder="Describe the opportunity and delivery scope…"
+                    onChange={(e) => setField('scope_summary', e.target.value)}
                   />
                 </Field>
               </div>
+              <div className="md:col-span-2">
+                <Field label="Business Objective">
+                  <textarea
+                    className={`${inputClass} min-h-[70px]`}
+                    value={form.business_objective}
+                    onChange={(e) => setField('business_objective', e.target.value)}
+                  />
+                </Field>
+              </div>
+              <div className="md:col-span-2">
+                <Field label="Scope of Work" hint="One bullet per line">
+                  <textarea
+                    className={`${inputClass} min-h-[90px]`}
+                    value={form.scope_of_work}
+                    onChange={(e) => setField('scope_of_work', e.target.value)}
+                  />
+                </Field>
+              </div>
+              {mode !== 'calculator' ? (
+                <div className="md:col-span-2">
+                  <Field label="Estimated Timeline (weeks)">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      className={inputClass}
+                      value={form.estimated_timeline}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^\d]/g, '');
+                        setField('estimated_timeline', raw);
+                      }}
+                      placeholder="e.g. 4"
+                    />
+                  </Field>
+                </div>
+              ) : null}
             </div>
           </Panel>
 
-          <Panel step={2} title="Scope Inputs">
-            <div className="grid gap-3.5 p-4 md:grid-cols-3">
-              <Field label="Modules" icon="Squares2X2Icon">
+          <Panel title="Scope Inputs">
+            <div className="grid gap-3 p-4 md:grid-cols-3">
+              <Field label="Modules">
                 <input
                   type="number"
                   min={0}
@@ -455,7 +589,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   onChange={(e) => setField('modules_count', e.target.value)}
                 />
               </Field>
-              <Field label="Screens" icon="ComputerDesktopIcon">
+              <Field label="Screens">
                 <input
                   type="number"
                   min={0}
@@ -464,7 +598,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   onChange={(e) => setField('screens_count', e.target.value)}
                 />
               </Field>
-              <Field label="APIs / Integrations" icon="PuzzlePieceIcon">
+              <Field label="APIs">
                 <input
                   type="number"
                   min={0}
@@ -473,7 +607,7 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   onChange={(e) => setField('apis_count', e.target.value)}
                 />
               </Field>
-              <Field label="Adjusted Hours (Manual Override)" icon="ClockIcon">
+              <Field label="Adjusted Hours (manual override)">
                 <input
                   type="number"
                   min={0}
@@ -483,8 +617,8 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   onChange={(e) => setField('adjusted_hours', e.target.value)}
                 />
               </Field>
-              <Field label="Override">
-                <label className="flex h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 text-sm text-slate-700">
+              <Field label="Use adjusted as final hours">
+                <label className="flex items-center gap-2 pt-2 text-sm text-slate-700">
                   <input
                     type="checkbox"
                     checked={form.hours_override}
@@ -493,58 +627,72 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                   Override system estimate
                 </label>
               </Field>
-              <Field label="Notes" icon="PencilSquareIcon">
+              <Field label="Notes">
                 <input className={inputClass} value={form.notes} onChange={(e) => setField('notes', e.target.value)} />
               </Field>
             </div>
           </Panel>
 
           <Panel
-            step={3}
             title="Team Allocation"
             action={
-              <button type="button" className="text-sm font-semibold text-secondary hover:underline" onClick={addResource}>
-                + Add Role / Resource
+              <button type="button" className="text-sm font-medium text-secondary" onClick={addResource}>
+                + Add resource
               </button>
             }
           >
             <table className="min-w-full">
               <thead>
                 <tr>
-                  <Th>Role / Resource</Th>
-                  <Th>Employee (HR)</Th>
+                  <Th>Payroll resource</Th>
+                  <Th>Role (optional)</Th>
                   <Th>Designation</Th>
-                  <Th>Hourly Rate</Th>
+                  <Th>Hourly (payroll)</Th>
                   <Th>Hours</Th>
                   <Th>Alloc %</Th>
-                  <Th>Actions</Th>
+                  <Th></Th>
                 </tr>
               </thead>
               <tbody>
                 {form.resources.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="border-b border-slate-100 px-3 py-8 text-center text-sm text-slate-500">
-                      No resources assigned yet. Add a role from live HR designations.
-                    </td>
+                    <Td className="text-slate-400">No resources assigned yet</Td>
+                    <Td>—</Td>
+                    <Td>—</Td>
+                    <Td>—</Td>
+                    <Td>—</Td>
+                    <Td>—</Td>
+                    <Td>—</Td>
                   </tr>
                 ) : (
                   form.resources.map((row) => (
                     <tr key={row.key}>
                       <Td>
-                        <select className={inputClass} value={row.role_key} onChange={(e) => onRoleChange(row.key, e.target.value)}>
-                          {(lookups?.roles || []).map((r) => (
-                            <option key={r.role_key} value={r.role_key}>
-                              {r.role_label}
+                        <select
+                          className={inputClass}
+                          value={row.employee_id}
+                          onChange={(e) => onEmployeeChange(row.key, e.target.value)}
+                        >
+                          <option value="">Select payroll resource</option>
+                          {(lookups?.employees || []).map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.full_name}
+                              {e.employee_code ? ` (${e.employee_code})` : ''}
+                              {e.hourly_cost != null ? ` — ₹${Number(e.hourly_cost).toFixed(2)}/hr` : ''}
                             </option>
                           ))}
                         </select>
                       </Td>
                       <Td>
-                        <select className={inputClass} value={row.employee_id} onChange={(e) => onEmployeeChange(row.key, e.target.value)}>
-                          <option value="">Role only</option>
-                          {(lookups?.employees || []).map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {e.full_name}
+                        <select
+                          className={inputClass}
+                          value={row.role_key}
+                          onChange={(e) => onRoleChange(row.key, e.target.value)}
+                        >
+                          <option value="">No role</option>
+                          {roleOptions.map((r) => (
+                            <option key={r.role_key} value={r.role_key}>
+                              {r.role_label}
                             </option>
                           ))}
                         </select>
@@ -559,14 +707,25 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                       <Td>
                         <input
                           type="number"
+                          min={0}
+                          step="0.01"
                           className={inputClass}
                           value={row.hourly_cost}
-                          onChange={(e) => updateResource(row.key, { hourly_cost: e.target.value, cost_overridden: true })}
+                          title={
+                            row.employee_id && !row.cost_overridden
+                              ? 'From payroll CTC ÷ productive hours/month'
+                              : undefined
+                          }
+                          onChange={(e) =>
+                            updateResource(row.key, { hourly_cost: e.target.value, cost_overridden: true })
+                          }
                         />
                       </Td>
                       <Td>
                         <input
                           type="number"
+                          min={0}
+                          step="0.01"
                           className={inputClass}
                           value={row.planned_hours}
                           onChange={(e) => updateResource(row.key, { planned_hours: e.target.value })}
@@ -575,19 +734,15 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
                       <Td>
                         <input
                           type="number"
+                          min={0}
                           className={inputClass}
                           value={row.allocation_pct}
                           onChange={(e) => updateResource(row.key, { allocation_pct: e.target.value })}
                         />
                       </Td>
                       <Td>
-                        <button
-                          type="button"
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                          onClick={() => removeResource(row.key)}
-                          title="Remove"
-                        >
-                          <Icon name="TrashIcon" size={16} />
+                        <button type="button" className="text-xs text-rose-600" onClick={() => removeResource(row.key)}>
+                          Remove
                         </button>
                       </Td>
                     </tr>
@@ -598,54 +753,73 @@ export default function EstimateForm({ estimateId }: { estimateId?: string }) {
           </Panel>
         </div>
 
-        <div className="xl:sticky xl:top-4 xl:self-start">
+        <div className="space-y-4">
           <Panel title="Cost Summary">
-            <div className="space-y-3.5 p-4">
-              <SummaryRow label="Status" value={<CcBadge value={form.status} />} />
-              <SummaryRow label="System Hours" value={preview?.system_estimated_hours?.toFixed?.(2) ?? '—'} />
-              <SummaryRow label="Final Approved Hours" value={preview?.final_approved_hours?.toFixed?.(2) ?? '—'} />
-              <SummaryRow label="Resource Cost" value={money(preview?.resource_cost)} />
-              <SummaryRow label="Ops / Hour" value={money(preview?.operational_cost_per_hour)} />
-              <SummaryRow label="Project Ops Cost" value={money(preview?.project_operational_cost)} />
-
-              <Field label="Additional Cost">
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
-                  <input
-                    type="number"
-                    className={`${inputClass} pl-7`}
-                    value={form.additional_cost}
-                    onChange={(e) => setField('additional_cost', e.target.value)}
-                  />
-                </div>
-              </Field>
-
-              <div className="rounded-2xl bg-secondary px-4 py-3.5 text-white shadow-sm">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-white/80">Total Internal Cost</p>
-                <p className="mt-1 text-2xl font-bold">{money(preview?.total_internal_cost)}</p>
+            <div className="space-y-3 p-4">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-500">System hours (from scope)</span>
+                <span className="font-semibold">{preview?.system_estimated_hours?.toFixed?.(2) ?? '—'}</span>
               </div>
-
-              <Field label="Proposed Client Price" required>
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
-                  <input
-                    type="number"
-                    className={`${inputClass} pl-7`}
-                    value={form.proposed_client_price}
-                    onChange={(e) => setField('proposed_client_price', e.target.value)}
-                  />
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-500">Final hours</span>
+                <span className="font-semibold">{preview?.final_approved_hours?.toFixed?.(2) ?? '—'}</span>
+              </div>
+              <div className="border-t border-slate-100 pt-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-slate-500">Resource cost (team)</span>
+                  <span className="font-semibold">{money(preview?.resource_cost)}</span>
                 </div>
+                <div className="mt-2 flex items-center justify-between text-sm">
+                  <span className="text-slate-500">Operational cost (hours × ops/hr)</span>
+                  <span className="font-semibold">{money(preview?.project_operational_cost)}</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Ops/hour {money(preview?.operational_cost_per_hour)} — set monthly ops under Operational Costs
+                </p>
+              </div>
+              <Field label="Additional cost">
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={form.additional_cost}
+                  onChange={(e) => setField('additional_cost', e.target.value)}
+                />
               </Field>
-
-              <SummaryRow
-                label="Expected Profit"
-                value={<span className="font-semibold text-emerald-600">{money(preview?.expected_profit)}</span>}
-              />
-              <SummaryRow label="Profit Margin" value={pct(preview?.profit_margin_pct)} />
-
-              <AdminButton variant="primary" className="w-full" onClick={() => refreshPreview()}>
-                Recalculate Now
-              </AdminButton>
+              <div className="rounded-2xl bg-slate-900 px-4 py-3 text-white">
+                <p className="text-[11px] uppercase tracking-wider text-slate-300">
+                  Total cost (resource + operational + additional)
+                </p>
+                <p className="mt-1 text-2xl font-semibold">{money(preview?.total_internal_cost)}</p>
+              </div>
+              {mode === 'calculator' ? (
+                <div className="flex flex-col gap-2">
+                  <AdminButton variant="secondary" className="w-full" onClick={() => save('draft')} disabled={saving}>
+                    {saving ? 'Saving…' : 'Save as Draft'}
+                  </AdminButton>
+                  <AdminButton className="w-full" onClick={() => save('saved')} disabled={saving}>
+                    {saving ? 'Saving…' : 'Save as Estimate'}
+                  </AdminButton>
+                </div>
+              ) : null}
+              <Field label="Proposed client price">
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={form.proposed_client_price}
+                  onChange={(e) => setField('proposed_client_price', e.target.value)}
+                />
+              </Field>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-500">Expected profit</span>
+                <span className="font-semibold text-emerald-700">{money(preview?.expected_profit)}</span>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-slate-500">Profit margin</span>
+                <span className="font-semibold">{pct(preview?.profit_margin_pct)}</span>
+              </div>
+              <button type="button" className="btn-secondary w-full" onClick={() => refreshPreview()}>
+                Recalculate now
+              </button>
               {estimateId ? (
                 <Link href={`/admin/cost-center/estimates/${estimateId}`} className="btn-secondary block w-full text-center">
                   View estimate

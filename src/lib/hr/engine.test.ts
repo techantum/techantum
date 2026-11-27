@@ -176,7 +176,7 @@ describe('salary calculation', () => {
     assert.equal(pay.netPayableCents, gross - 20_000);
   });
 
-  it('deducts one working day for unpaid leave and half a day for an unpaid half-day', () => {
+  it('deducts LOP at monthly gross ÷ 30 for unpaid leave and unpaid half-days', () => {
     const full = calculatePay({
       monthlyGrossCents: gross,
       companyWorkingDays: 22,
@@ -186,9 +186,10 @@ describe('salary calculation', () => {
       lopDays: 1,
     });
     assert.equal(full.lopDays, 1);
-    assert.equal(full.lopDeductionCents, Math.round((gross * 1) / 22));
+    assert.equal(full.lopDeductionCents, Math.round((gross * 1) / 30));
     assert.equal(full.grossPayableCents, gross - full.lopDeductionCents);
     assert.equal(full.payableDays, 21);
+    assert.equal(full.perDaySalaryCents, Math.round(gross / 30));
 
     const half = calculatePay({
       monthlyGrossCents: gross,
@@ -200,7 +201,8 @@ describe('salary calculation', () => {
     });
     assert.equal(half.lopDays, 0.5);
     assert.equal(half.payableDays, 21.5);
-    assert.equal(half.lopDeductionCents, Math.round((gross * 0.5) / 22));
+    assert.equal(half.lopDeductionCents, Math.round((gross * 0.5) / 30));
+    assert.equal(half.grossPayableCents, gross - half.lopDeductionCents);
   });
 
   it('does not reduce salary for paid leave inside the balance', () => {
@@ -216,7 +218,7 @@ describe('salary calculation', () => {
     assert.equal(pay.grossPayableCents, gross);
   });
 
-  it('matches the worked example of two LOP days in a 22-day month', () => {
+  it('matches the worked example of two LOP days at the 30-day salary divisor', () => {
     const pay = calculatePay({
       monthlyGrossCents: gross,
       companyWorkingDays: 22,
@@ -227,11 +229,11 @@ describe('salary calculation', () => {
     });
     assert.equal(pay.lopDays, 2);
     assert.equal(pay.payableDays, 20);
-    assert.equal(pay.lopDeductionCents, Math.round((gross * 2) / 22));
+    assert.equal(pay.lopDeductionCents, Math.round((gross * 2) / 30));
     assert.equal(pay.grossPayableCents, gross - pay.lopDeductionCents);
   });
 
-  it('prorates a mid-month joiner on eligible working days and uses the same denominator', () => {
+  it('prorates a mid-month joiner on eligible working days and deducts LOP on the 30-day rate', () => {
     const pay = calculatePay({
       monthlyGrossCents: gross,
       companyWorkingDays: 22,
@@ -240,11 +242,13 @@ describe('salary calculation', () => {
       allowedPaidDays: 0,
       lopDays: 1,
     });
-    assert.equal(pay.proratedGrossCents, Math.round((gross * 11) / 22));
+    const prorated = Math.round((gross * 11) / 22);
+    const lop = Math.round(gross / 30);
+    assert.equal(pay.proratedGrossCents, prorated);
     assert.equal(pay.lopDays, 1);
     assert.equal(pay.payableDays, 10);
-    assert.equal(pay.grossPayableCents, Math.round((gross * 10) / 22));
-    assert.equal(pay.lopDeductionCents, Math.round(gross / 22));
+    assert.equal(pay.lopDeductionCents, lop);
+    assert.equal(pay.grossPayableCents, prorated - lop);
   });
 
   it('applies statutory deductions once', () => {

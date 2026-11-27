@@ -234,7 +234,7 @@ export class MetaWhatsAppService {
   async getWaba(wabaId: string) {
     return metaRequest(
       this.base('getWaba', `/${wabaId}`, {
-        query: { fields: 'id,name,currency,timezone,account_review_status,business_verification_status,on_behalf_of_business_info,ownership_type' },
+        query: { fields: 'id,name,currency,timezone,account_review_status,business_verification_status,on_behalf_of_business_info,owner_business_info,ownership_type' },
       })
     );
   }

@@ -14,13 +14,16 @@ describe('embedded signup login options', () => {
     assert.equal(opts.config_id, 'CFG1');
     assert.equal(opts.response_type, 'code');
     assert.equal(opts.override_default_response_type, true);
-    assert.equal(opts.extras.featureType, 'whatsapp_business_app_onboarding');
+    assert.equal(opts.extras.featureType, '');
     assert.equal(opts.extras.version, 'v4');
     assert.equal(opts.extras.sessionInfoVersion, '3');
+    assert.deepEqual(opts.extras.features, [{ name: 'whatsapp_business_app_onboarding', enabled: false }]);
     assert.deepEqual(embeddedSignupExtras('existing'), {
       version: 'v4',
       sessionInfoVersion: '3',
-      featureType: 'whatsapp_business_app_onboarding',
+      setup: {},
+      featureType: '',
+      features: [{ name: 'whatsapp_business_app_onboarding', enabled: false }],
     });
     assert.equal('scope' in opts, false);
   });

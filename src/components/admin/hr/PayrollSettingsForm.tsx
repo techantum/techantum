@@ -21,6 +21,8 @@ const empty = {
   joining_month_credit: 'full',
   opening_balance_default: '0',
   salary_visibility: 'visible',
+  professional_tax_mode: 'telangana_slabs',
+  professional_tax_amount: '200',
 };
 
 export default function PayrollSettingsForm() {
@@ -49,6 +51,8 @@ export default function PayrollSettingsForm() {
           joining_month_credit: body.joiningMonthCredit,
           opening_balance_default: String(body.openingBalanceDefault),
           salary_visibility: String(body.salaryVisibility || 'visible'),
+          professional_tax_mode: String(body.professionalTaxMode || 'telangana_slabs'),
+          professional_tax_amount: String(body.professionalTaxAmount ?? 200),
         };
         setForm(next);
         setBaseline(next);
@@ -87,7 +91,7 @@ export default function PayrollSettingsForm() {
 
   return (
     <FinanceShell>
-      <AdminPageHeader kicker="Human Resources" title="Payroll Settings" description={`Version ${version}. Salary is monthly gross divided by working days.`} />
+      <AdminPageHeader kicker="Human Resources" title="Payroll Settings" description={`Version ${version}. LOP uses monthly gross ÷ 30; mid-month joiners still prorate on eligible working days.`} />
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
         <AdminFormGrid>
@@ -125,6 +129,26 @@ export default function PayrollSettingsForm() {
               <option value="blur">Blur salaries</option>
               <option value="hidden">Hide salaries</option>
             </select>
+          </AdminField>
+          <AdminField label="Professional tax">
+            <select
+              className={adminSelectClass}
+              value={form.professional_tax_mode}
+              onChange={(event) => setForm({ ...form, professional_tax_mode: event.target.value })}
+            >
+              <option value="telangana_slabs">Telangana slabs (₹0 / ₹150 / ₹200)</option>
+              <option value="fixed">Fixed monthly amount</option>
+              <option value="none">Do not deduct</option>
+            </select>
+          </AdminField>
+          <AdminField label="Fixed professional tax (₹)">
+            <input
+              className={adminInputClass}
+              placeholder="200"
+              value={form.professional_tax_amount}
+              disabled={form.professional_tax_mode !== 'fixed'}
+              onChange={(event) => setForm({ ...form, professional_tax_amount: event.target.value })}
+            />
           </AdminField>
         </AdminFormGrid>
         <AdminButton className="mt-3" variant="primary" onClick={save} disabled={!dirty || saving}>

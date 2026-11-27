@@ -2,18 +2,17 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import AdminPageHeader from '@/components/admin/AdminPageHeader';
-import AdminSection from '@/components/admin/AdminSection';
 import AdminButton from '@/components/admin/AdminButton';
 import AdminField, { adminInputClass, adminSelectClass, adminTextareaClass } from '@/components/admin/AdminField';
 import AdminAlert from '@/components/admin/AdminAlert';
-import { ProviderShell } from '@/components/admin/wa-provider/ProviderUi';
+import { useClientWorkspace, WorkspaceRedirect } from '@/components/admin/wa-provider/client-workspace-context';
+import { ProviderShell, WaButton, WaPage, WaPanel } from '@/components/admin/wa-provider/ProviderUi';
 
 type ButtonRow = { type: string; text: string; url?: string; phone_number?: string };
 
 export default function TemplateBuilderPage() {
+  const workspace = useClientWorkspace();
   const router = useRouter();
-  const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState('');
   const [form, setForm] = useState({
     clientId: '',
@@ -29,8 +28,8 @@ export default function TemplateBuilderPage() {
   });
 
   useEffect(() => {
-    fetch('/api/admin/wa-provider/clients').then((r) => r.json()).then((b) => setClients(b.rows || []));
-  }, []);
+    if (workspace?.clientId) setForm((current) => ({ ...current, clientId: workspace.clientId }));
+  }, [workspace?.clientId]);
 
   const variables = useMemo(() => [...(form.body.match(/\{\{(\d+)\}\}/g) || [])].map((m) => m.replace(/[{}]/g, '')), [form.body]);
   const preview = useMemo(() => {
@@ -38,6 +37,7 @@ export default function TemplateBuilderPage() {
     for (const [key, value] of Object.entries(form.examples)) text = text.replaceAll(`{{${key}}}`, value || `{{${key}}}`);
     return text;
   }, [form.body, form.examples]);
+  if (!workspace?.clientId) return <WorkspaceRedirect />;
 
   const save = async (draft: boolean) => {
     const res = await fetch('/api/admin/wa-provider/templates', {
@@ -47,24 +47,17 @@ export default function TemplateBuilderPage() {
     });
     const body = await res.json();
     if (!res.ok) return setError(body.error || 'Save failed');
-    router.push('/admin/wa-provider/templates');
+    router.push(`/admin/wa-provider/clients/${workspace.clientId}/templates`);
   };
 
   return (
     <ProviderShell>
-      <AdminPageHeader title="Template builder" description="Create a WhatsApp template. Approve internally before submitting to Meta." />
+      <WaPage title="Template builder" description="Create a WhatsApp template. Approve internally before submitting to Meta." icon="DocumentDuplicateIcon" crumb="Templates" action={<WaButton variant="ghost" href={`/admin/wa-provider/clients/${workspace.clientId}/templates`}>Back to templates</WaButton>} />
       {error && <AdminAlert variant="error">{error}</AdminAlert>}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <AdminSection title="Template">
+        <WaPanel title="Template" icon="DocumentDuplicateIcon">
           <AdminField label="Client">
-            <select className={adminSelectClass} value={form.clientId} onChange={(e) => setForm((f) => ({ ...f, clientId: e.target.value }))}>
-              <option value="">Select client</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+            <input className={adminInputClass} value={workspace.data?.client.name || workspace.clientId} readOnly />
           </AdminField>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <AdminField label="Name">
@@ -132,8 +125,8 @@ export default function TemplateBuilderPage() {
               Save and validate
             </AdminButton>
           </div>
-        </AdminSection>
-        <AdminSection title="WhatsApp preview">
+        </WaPanel>
+        <WaPanel title="WhatsApp preview" icon="DevicePhoneMobileIcon">
           <div className="mx-auto w-[280px] rounded-[28px] border border-slate-300 bg-[#efeae2] p-3 shadow-sm">
             <div className="rounded-lg bg-[#d9fdd3] p-3 text-sm text-slate-800 shadow">
               {form.headerType === 'TEXT' && <p className="font-semibold mb-1">{form.headerContent}</p>}
@@ -148,7 +141,7 @@ export default function TemplateBuilderPage() {
               </div>
             </div>
           </div>
-        </AdminSection>
+        </WaPanel>
       </div>
     </ProviderShell>
   );

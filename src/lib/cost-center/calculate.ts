@@ -63,23 +63,30 @@ export function resolveFinalHours(input: {
   return { system, adjusted, final: round2(final) };
 }
 
+/** Productive hours per person per month (working days × hours/day). */
 export function productiveHoursPerMonth(settings: CostCenterSettings): number {
   return round2(n(settings.working_days_per_month, 22) * n(settings.productive_hours_per_day, 6.5));
 }
 
-/** Annual CTC ÷ (12 × productive hours/month) = internal resource cost per hour. */
-export function hourlyCostFromAnnualCtc(annualCtc: unknown, settings: CostCenterSettings): number {
-  const annual = n(annualCtc);
-  const hoursPerYear = productiveHoursPerMonth(settings) * 12;
-  if (annual <= 0 || hoursPerYear <= 0) return 0;
-  return round2(annual / hoursPerYear);
+/**
+ * Team productive hours for spreading ops overhead:
+ * resources × hours/person × (utilization% / 100)
+ */
+export function teamProductiveHoursPerMonth(settings: CostCenterSettings): number {
+  const perPerson = productiveHoursPerMonth(settings);
+  const resources = Math.max(n(settings.ops_resource_count, 1), 0.01);
+  const utilization = Math.min(Math.max(n(settings.ops_utilization_pct, 80), 1), 100) / 100;
+  return round2(resources * perPerson * utilization);
 }
 
-/** Monthly ops ÷ productive hours = overhead per hour. */
+/**
+ * Monthly ops ÷ (resources × hours/person × utilization) = overhead per productive hour.
+ * Example: ₹49,400 ÷ (7 × 143 × 80%) ≈ ₹61.69/hr
+ */
 export function operationalCostPerHour(monthlyOps: number, settings: CostCenterSettings): number {
-  const productive = productiveHoursPerMonth(settings);
-  if (productive <= 0) return 0;
-  return round4(n(monthlyOps) / productive);
+  const teamHours = teamProductiveHoursPerMonth(settings);
+  if (teamHours <= 0) return 0;
+  return round4(n(monthlyOps) / teamHours);
 }
 
 export function resourceLineCost(plannedHours: number, hourlyCost: number, allocationPct = 100): number {

@@ -26,15 +26,43 @@ const FLAGS = [
   ['show_seal', 'Seal'],
 ];
 
+function linesFromJson(value: unknown): string {
+  if (!Array.isArray(value)) return '';
+  return value
+    .map((row) => {
+      if (typeof row === 'string') return row;
+      const r = row as { term_text?: string; item_text?: string };
+      return r.term_text || r.item_text || '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 export default function FinanceSettingsPage() {
   const [form, setForm] = useState<Record<string, unknown> | null>(null);
+  const [qForm, setQForm] = useState<Record<string, unknown> | null>(null);
+  const [qText, setQText] = useState({ exclusions: '', key_terms: '', payment_terms: '' });
   const [services, setServices] = useState<Record<string, string>[]>([]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [qMessage, setQMessage] = useState('');
+  const [qError, setQError] = useState('');
 
   const load = () => {
     fetch('/api/admin/finance/settings').then((r) => r.json()).then(setForm);
     fetch('/api/admin/finance/services').then((r) => r.json()).then((rows) => setServices(Array.isArray(rows) ? rows : []));
+    fetch('/api/admin/finance/quotation-settings')
+      .then((r) => r.json())
+      .then((body) => {
+        if (body && !body.error) {
+          setQForm(body);
+          setQText({
+            exclusions: linesFromJson(body.default_exclusions),
+            key_terms: linesFromJson(body.default_key_terms),
+            payment_terms: JSON.stringify(body.default_payment_terms ?? [], null, 2),
+          });
+        }
+      });
   };
   useEffect(() => { load(); }, []);
 
@@ -45,6 +73,32 @@ export default function FinanceSettingsPage() {
     if (!res.ok) return setError(body.error || 'Save failed');
     setForm(body);
     setMessage('Settings saved. Existing finalized PDFs stay unchanged until regenerated.');
+  };
+
+  const saveQuotationSettings = async () => {
+    if (!qForm) return;
+    setQError('');
+    let payment_terms: unknown;
+    try {
+      payment_terms = JSON.parse(qText.payment_terms || '[]');
+    } catch {
+      return setQError('Default payment terms must be valid JSON');
+    }
+    const payload = {
+      ...qForm,
+      default_exclusions: qText.exclusions.split(/\n+/).map((l) => l.trim()).filter(Boolean),
+      default_key_terms: qText.key_terms.split(/\n+/).map((l) => l.trim()).filter(Boolean),
+      default_payment_terms: payment_terms,
+    };
+    const res = await fetch('/api/admin/finance/quotation-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) return setQError(body.error || 'Save failed');
+    setQForm(body);
+    setQMessage('Quotation settings saved.');
   };
 
   const upload = async (field: string, file: File) => {
@@ -146,6 +200,120 @@ export default function FinanceSettingsPage() {
           </tbody>
         </table>
       </AdminSection>
+      {qForm && (
+        <AdminSection title="Quotation settings" icon="DocumentDuplicateIcon" description="Defaults for new quotations and PDF layout.">
+          {qError && <AdminAlert variant="error">{qError}</AdminAlert>}
+          {qMessage && <AdminAlert>{qMessage}</AdminAlert>}
+          <AdminFormGrid>
+            <AdminField label="Number prefix">
+              <input
+                className={adminInputClass}
+                value={String(qForm.number_prefix || '')}
+                onChange={(e) => setQForm({ ...qForm, number_prefix: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Number pad">
+              <input
+                className={adminInputClass}
+                type="number"
+                value={String(qForm.number_pad ?? 4)}
+                onChange={(e) => setQForm({ ...qForm, number_pad: Number(e.target.value) })}
+              />
+            </AdminField>
+            <AdminField label="Default validity (days)">
+              <input
+                className={adminInputClass}
+                type="number"
+                value={String(qForm.default_validity_days ?? 30)}
+                onChange={(e) => setQForm({ ...qForm, default_validity_days: Number(e.target.value) })}
+              />
+            </AdminField>
+            <AdminField label="Default currency">
+              <input
+                className={adminInputClass}
+                value={String(qForm.default_currency || 'INR')}
+                onChange={(e) => setQForm({ ...qForm, default_currency: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Default tax rate %">
+              <input
+                className={adminInputClass}
+                value={String(qForm.default_tax_rate || '18')}
+                onChange={(e) => setQForm({ ...qForm, default_tax_rate: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Default tax treatment">
+              <select
+                className={adminSelectClass}
+                value={String(qForm.default_tax_treatment || 'auto')}
+                onChange={(e) => setQForm({ ...qForm, default_tax_treatment: e.target.value })}
+              >
+                <option value="auto">Auto</option>
+                <option value="cgst_sgst">CGST + SGST</option>
+                <option value="igst">IGST</option>
+                <option value="none">None</option>
+              </select>
+            </AdminField>
+            <AdminField label="Default exclusions (one per line)" span={3}>
+              <textarea
+                className={adminTextareaClass}
+                value={qText.exclusions}
+                onChange={(e) => setQText({ ...qText, exclusions: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Default payment terms (JSON array)" span={3}>
+              <textarea
+                className={adminTextareaClass}
+                rows={6}
+                value={qText.payment_terms}
+                onChange={(e) => setQText({ ...qText, payment_terms: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Default key terms (one per line)" span={3}>
+              <textarea
+                className={adminTextareaClass}
+                value={qText.key_terms}
+                onChange={(e) => setQText({ ...qText, key_terms: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Footer text" span={3}>
+              <textarea
+                className={adminTextareaClass}
+                value={String(qForm.footer_text || '')}
+                onChange={(e) => setQForm({ ...qForm, footer_text: e.target.value })}
+              />
+            </AdminField>
+            <AdminField label="Authorized signatory" span={2}>
+              <input
+                className={adminInputClass}
+                value={String(qForm.authorized_signatory || '')}
+                onChange={(e) => setQForm({ ...qForm, authorized_signatory: e.target.value })}
+              />
+            </AdminField>
+          </AdminFormGrid>
+          <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3">
+            {(
+              [
+                ['show_logo', 'Show logo'],
+                ['show_seal', 'Show seal'],
+                ['show_signature', 'Show signature'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={Boolean(qForm[key])}
+                  onChange={(e) => setQForm({ ...qForm, [key]: e.target.checked })}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          <AdminButton variant="primary" className="mt-4" onClick={saveQuotationSettings}>
+            Save quotation settings
+          </AdminButton>
+        </AdminSection>
+      )}
     </FinanceShell>
   );
 }

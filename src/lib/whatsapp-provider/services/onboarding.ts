@@ -105,10 +105,12 @@ export async function importMetaWorkspace(input: {
   actorId?: string;
   mode?: 'new' | 'existing';
   source?: 'sdk' | 'redirect';
+  ignoreWabaIds?: string[];
 }) {
   const supabase = createAdminClient();
   const session = await startOnboarding(input.clientId);
   const mode = input.mode === 'existing' ? 'existing' : 'new';
+  const ignored = new Set((input.ignoreWabaIds || []).filter(Boolean));
 
   try {
     const accessToken = await resolveUserAccessToken(input);
@@ -121,12 +123,14 @@ export async function importMetaWorkspace(input: {
       phoneNumberId: input.phoneNumberId,
     });
     const businessId = discovered.businessId || input.businessId;
-    const wabaCandidates = discovered.wabas.length
+    const wabaCandidates = (discovered.wabas.length
       ? discovered.wabas
       : discovered.wabaId
         ? [{ id: discovered.wabaId, business_id: businessId }]
-        : [];
-    const selectedWabaId = discovered.wabaId || input.wabaId || String(wabaCandidates[0]?.id || '');
+        : []
+    ).filter((row) => !ignored.has(String(row.id || '')));
+    const hintedWabaId = [discovered.wabaId, input.wabaId].find((id) => id && !ignored.has(id)) || '';
+    const selectedWabaId = hintedWabaId || String(wabaCandidates[0]?.id || '');
 
     if (!selectedWabaId) {
       await supabase.from('wa_clients').update({

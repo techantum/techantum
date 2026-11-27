@@ -1,244 +1,176 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import AdminPageHeader from '@/components/admin/AdminPageHeader';
 import AdminButton from '@/components/admin/AdminButton';
 import AdminAlert from '@/components/admin/AdminAlert';
-import AdminStatCard from '@/components/admin/AdminStatCard';
-import Icon from '@/components/ui/AppIcon';
-import { CcBadge, CcBreadcrumb, CcShell, Field, Panel, Td, Th, inputClass, money } from '@/components/admin/cost-center/ui';
+import { CcBadge, CcShell, Panel, Td, Th, money } from '@/components/admin/cost-center/ui';
 
-type Rate = {
-  id?: string;
-  role_key: string;
-  role_label: string;
-  hourly_cost: string;
+type ResourceRate = {
+  id: string | null;
+  employee_id: string;
+  employee_code: string | null;
+  full_name: string;
+  designation: string | null;
+  department: string | null;
+  annual_ctc: string | null;
+  monthly_salary: number;
+  productive_hours_per_month: number;
+  calculated_hourly: number;
+  hourly_override: string | null;
+  hourly_cost: number;
   active: boolean;
-  sort_order: number;
-  source?: 'hr' | 'manual';
-  synced?: boolean;
-  employee_count?: number;
-  avg_annual_ctc?: number | string;
-  hr_hourly_cost?: number;
-  min_hourly_cost?: number | string;
-  max_hourly_cost?: number | string;
+  employee_status: string;
 };
 
 export default function ResourceRatesPage() {
-  const [rows, setRows] = useState<Rate[]>([]);
-  const [meta, setMeta] = useState<{ formula?: string; productive_hours_per_month?: number }>({});
-  const [form, setForm] = useState<Rate | null>(null);
+  const [rows, setRows] = useState<ResourceRate[]>([]);
+  const [productiveHours, setProductiveHours] = useState(0);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
-  const [syncing, setSyncing] = useState(false);
-  const [query, setQuery] = useState('');
 
   const load = () => {
     fetch('/api/admin/cost-center/rates')
       .then((r) => r.json())
       .then((body) => {
+        if (body.error) {
+          setError(body.error);
+          return;
+        }
         setRows(body.rows || []);
-        setMeta({
-          formula: body.formula,
-          productive_hours_per_month: body.productive_hours_per_month,
-        });
-      });
+        setProductiveHours(Number(body.productive_hours_per_month) || 0);
+        setError('');
+      })
+      .catch(() => setError('Could not load payroll resource rates'));
   };
 
   useEffect(load, []);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(
-      (row) => row.role_label.toLowerCase().includes(q) || row.role_key.toLowerCase().includes(q)
-    );
-  }, [rows, query]);
-
-  const save = async () => {
-    if (!form) return;
+  const toggleActive = async (employeeId: string, active: boolean) => {
+    setBusy(employeeId);
     setError('');
-    const res = await fetch(form.id ? `/api/admin/cost-center/rates/${form.id}` : '/api/admin/cost-center/rates', {
+    setMessage('');
+    const res = await fetch(`/api/admin/cost-center/rates/${employeeId}/active`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        role_key: form.role_key,
-        role_label: form.role_label,
-        hourly_cost: form.hourly_cost,
-        sort_order: form.sort_order,
-        active: true,
-      }),
+      body: JSON.stringify({ active }),
     });
     const body = await res.json().catch(() => ({}));
+    setBusy('');
     if (!res.ok) {
-      setError(body.error || 'Could not save rate');
+      setError(body.error || 'Could not update status');
       return;
     }
-    setForm(null);
-    setMessage('Hourly rate updated for this HR designation.');
+    setMessage(active ? 'Resource enabled for estimation' : 'Resource disabled for estimation');
     load();
   };
 
-  const syncFromHr = async () => {
+  const sync = async () => {
+    setBusy('sync');
     setError('');
-    setMessage('');
-    setSyncing(true);
-    try {
-      const res = await fetch('/api/admin/cost-center/rates/sync-from-hr', { method: 'POST' });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(body.error || 'Could not sync from HR');
-        return;
-      }
-      setMessage(`Synced ${body.synced || 0} HR designation${body.synced === 1 ? '' : 's'}.`);
-      load();
-    } finally {
-      setSyncing(false);
+    const res = await fetch('/api/admin/cost-center/rates/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const body = await res.json().catch(() => ({}));
+    setBusy('');
+    if (!res.ok) {
+      setError(body.error || 'Could not sync payroll');
+      return;
     }
+    setRows(body.rows || []);
+    setProductiveHours(Number(body.productive_hours_per_month) || 0);
+    setMessage('Synced from HR payroll');
   };
 
   return (
     <CcShell>
-      <CcBreadcrumb items={[{ label: 'Cost Center', href: '/admin/cost-center' }, { label: 'Resource Rates' }]} />
-
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-bricolage text-2xl font-bold tracking-tight text-slate-900">Resource Rates</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Manage role-wise average hourly rates for project estimation and cost planning.
-          </p>
-        </div>
-        <AdminButton variant="primary" onClick={syncFromHr} disabled={syncing}>
-          <span className="inline-flex items-center gap-1.5">
-            <Icon name="ArrowPathIcon" size={16} />
-            {syncing ? 'Syncing…' : 'Sync from HR'}
-          </span>
-        </AdminButton>
-      </div>
-
+      <AdminPageHeader
+        title="Resource Rates"
+        description="Hourly cost is calculated from payroll annual CTC ÷ productive hours/month. Only enabled resources appear in Cost Calculator."
+        action={
+          <AdminButton variant="secondary" onClick={sync} disabled={busy === 'sync'}>
+            {busy === 'sync' ? 'Syncing…' : 'Sync from Payroll'}
+          </AdminButton>
+        }
+      />
       {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
-      {message ? <AdminAlert variant="success">{message}</AdminAlert> : null}
-
-      <div className="grid gap-3 sm:grid-cols-3">
-        <AdminStatCard label="Total Roles" value={String(rows.length)} icon="UserGroupIcon" accent="violet" />
-        <AdminStatCard
-          label="Productive Hours / Month"
-          value={Number(meta.productive_hours_per_month || 0).toFixed(1)}
-          icon="ClockIcon"
-          accent="green"
-        />
-        <AdminStatCard
-          label="Hourly Formula"
-          value="CTC ÷ Annual Hours"
-          hint="(Working Days × Productive Hours × 12)"
-          icon="CalculatorIcon"
-          accent="amber"
-        />
-      </div>
+      {message ? <AdminAlert>{message}</AdminAlert> : null}
 
       <Panel
-        title="System Roles & Average Hourly Cost"
+        title="Payroll resources"
         action={
-          <div className="relative">
-            <Icon
-              name="MagnifyingGlassIcon"
-              size={16}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-            />
-            <input
-              className="w-64 rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-700 outline-none focus:border-secondary focus:ring-2 focus:ring-secondary/15"
-              placeholder="Search role by name or key..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+          <span className="text-xs text-slate-500">
+            Productive hours/month: {productiveHours ? productiveHours.toFixed(1) : '—'} (from Cost Center settings)
+          </span>
         }
       >
         <table className="min-w-full">
           <thead>
             <tr>
-              <Th>Role / Designation</Th>
-              <Th>Key</Th>
-              <Th>Average Hourly Cost (₹)</Th>
-              <Th>Status</Th>
-              <Th>Actions</Th>
+              <Th>Employee</Th>
+              <Th>Code</Th>
+              <Th>Designation</Th>
+              <Th>Department</Th>
+              <Th>Annual CTC</Th>
+              <Th>Monthly</Th>
+              <Th>Hourly (calculated)</Th>
+              <Th>For estimation</Th>
             </tr>
           </thead>
           <tbody>
-            {filtered.map((row) => (
-              <tr key={row.role_key} className="hover:bg-slate-50/60">
-                <Td>
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-secondary/10 text-secondary">
-                      <Icon name="UserIcon" size={16} />
-                    </span>
-                    <div>
-                      <p className="font-medium text-slate-800">{row.role_label}</p>
-                      {row.employee_count != null ? (
-                        <p className="text-[11px] text-slate-400">{row.employee_count} people · HR</p>
-                      ) : (
-                        <p className="text-[11px] text-slate-400">From HR</p>
-                      )}
-                    </div>
-                  </div>
-                </Td>
-                <Td>
-                  <code className="rounded-md bg-slate-50 px-2 py-1 text-xs text-slate-600">{row.role_key}</code>
-                </Td>
-                <Td className="font-semibold text-slate-900">{money(row.hourly_cost)}</Td>
-                <Td>
-                  <CcBadge value="active" />
-                </Td>
-                <Td>
-                  <button
-                    type="button"
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-secondary"
-                    title="Edit hourly rate"
-                    onClick={() => setForm({ ...row })}
-                  >
-                    <Icon name="PencilSquareIcon" size={16} />
-                  </button>
-                </Td>
-              </tr>
-            ))}
-            {!filtered.length ? (
+            {rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="border-b border-slate-100 px-3 py-10 text-center text-sm text-slate-500">
-                  {rows.length
-                    ? 'No roles match your search.'
-                    : 'No active HR designations with CTC found. Add designation + CTC in HR, then Sync from HR.'}
-                </td>
+                <Td className="text-slate-400">No payroll employees with CTC found</Td>
+                <Td>—</Td>
+                <Td>—</Td>
+                <Td>—</Td>
+                <Td>—</Td>
+                <Td>—</Td>
+                <Td>—</Td>
+                <Td>—</Td>
               </tr>
-            ) : null}
+            ) : (
+              rows.map((row) => (
+                <tr key={row.employee_id}>
+                  <Td>
+                    <div className="font-medium text-slate-900">{row.full_name}</div>
+                    {row.employee_status !== 'active' ? (
+                      <div className="text-[11px] text-amber-600">HR status: {row.employee_status}</div>
+                    ) : null}
+                  </Td>
+                  <Td>{row.employee_code || '—'}</Td>
+                  <Td>{row.designation || '—'}</Td>
+                  <Td>{row.department || '—'}</Td>
+                  <Td>{money(row.annual_ctc)}</Td>
+                  <Td>{money(row.monthly_salary)}</Td>
+                  <Td>
+                    <span className="font-semibold">{money(row.hourly_cost)}</span>
+                    <div className="text-[11px] text-slate-400">
+                      CTC÷12÷{row.productive_hours_per_month.toFixed(1)} hrs
+                    </div>
+                  </Td>
+                  <Td>
+                    <div className="flex items-center gap-2">
+                      <CcBadge value={row.active ? 'active' : 'inactive'} />
+                      <button
+                        type="button"
+                        className="text-xs font-medium text-secondary disabled:opacity-40"
+                        disabled={busy === row.employee_id}
+                        onClick={() => toggleActive(row.employee_id, !row.active)}
+                      >
+                        {row.active ? 'Disable' : 'Enable'}
+                      </button>
+                    </div>
+                  </Td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </Panel>
-
-      {form ? (
-        <Panel title={`Edit rate — ${form.role_label}`}>
-          <div className="grid gap-3 p-4 md:grid-cols-2">
-            <Field label="Role / Designation">
-              <input className={inputClass} value={form.role_label} disabled />
-            </Field>
-            <Field label="Key">
-              <input className={inputClass} value={form.role_key} disabled />
-            </Field>
-            <Field label="Average Hourly Cost (₹)" hint="Derived from HR CTC. Override only when needed.">
-              <input
-                type="number"
-                className={inputClass}
-                value={form.hourly_cost}
-                onChange={(e) => setForm({ ...form, hourly_cost: e.target.value })}
-              />
-            </Field>
-            <div className="flex items-end gap-2">
-              <AdminButton variant="primary" onClick={save}>
-                Save
-              </AdminButton>
-              <AdminButton onClick={() => setForm(null)}>Cancel</AdminButton>
-            </div>
-          </div>
-        </Panel>
-      ) : null}
     </CcShell>
   );
 }

@@ -21,7 +21,37 @@ export type NormalizedWebhookEvent = {
   internalTemplateStatus?: string;
   errorCode?: string;
   errorMessage?: string;
+  accountEvent?: string;
+  ownerBusinessId?: string;
 };
+
+const PARTNER_ONBOARDING_EVENTS = new Set(['PARTNER_ADDED', 'PARTNER_APP_INSTALLED']);
+
+export type PartnerOnboardingNotice = {
+  event: string;
+  wabaId: string;
+  ownerBusinessId?: string;
+};
+
+export function extractPartnerOnboardings(payload: Record<string, unknown>): PartnerOnboardingNotice[] {
+  const notices: PartnerOnboardingNotice[] = [];
+  const seen = new Set<string>();
+  for (const entry of (payload.entry as Record<string, unknown>[]) || []) {
+    for (const change of (entry.changes as Record<string, unknown>[]) || []) {
+      if (String(change.field || '') !== 'account_update') continue;
+      const value = (change.value || {}) as Record<string, unknown>;
+      const event = String(value.event || '').toUpperCase();
+      if (!PARTNER_ONBOARDING_EVENTS.has(event)) continue;
+      const info = (value.waba_info || {}) as Record<string, unknown>;
+      const wabaId = String(info.waba_id || value.waba_id || '');
+      if (!wabaId || seen.has(wabaId)) continue;
+      seen.add(wabaId);
+      const ownerBusinessId = String(info.owner_business_id || value.owner_business_id || '');
+      notices.push({ event, wabaId, ownerBusinessId: ownerBusinessId || undefined });
+    }
+  }
+  return notices;
+}
 
 export function verifyMetaSignature(rawBody: string, signatureHeader: string | null, appSecret?: string) {
   if (!appSecret) return false;
@@ -82,6 +112,48 @@ export function normalizeWebhookPayload(payload: Record<string, unknown>): Norma
         });
       }
 
+      for (const echo of (value.message_echoes as Record<string, unknown>[]) || []) {
+        const customer = String(echo.to || echo.from || '');
+        events.push({
+          eventKey: String(echo.id || webhookEventKey(echo, '')),
+          eventType: 'message.echo',
+          wabaId,
+          phoneNumberId,
+          displayPhone,
+          wamid: String(echo.id || ''),
+          contactPhone: customer,
+          messageStatus: 'SENT',
+          messageType: String(echo.type || 'text'),
+          text: extractText(echo),
+          timestamp: String(echo.timestamp || ''),
+        });
+      }
+
+      for (const block of (value.history as Record<string, unknown>[]) || []) {
+        for (const thread of (block.threads as Record<string, unknown>[]) || []) {
+          const customer = String(thread.id || '');
+          for (const message of (thread.messages as Record<string, unknown>[]) || []) {
+            const from = String(message.from || '');
+            const inbound = Boolean(customer) && from === customer;
+            const historyStatus = String((message.history_context as { status?: string } | undefined)?.status || '');
+            events.push({
+              eventKey: String(message.id || webhookEventKey(message, '')),
+              eventType: inbound ? 'message.inbound' : 'message.echo',
+              wabaId,
+              phoneNumberId,
+              displayPhone,
+              wamid: String(message.id || ''),
+              contactPhone: customer,
+              contactName: contacts.find((c) => c.wa_id === customer)?.profile?.name,
+              messageStatus: inbound ? 'RECEIVED' : mapMessageStatus(historyStatus || 'sent'),
+              messageType: String(message.type || 'text'),
+              text: extractText(message),
+              timestamp: String(message.timestamp || ''),
+            });
+          }
+        }
+      }
+
       for (const status of (value.statuses as Record<string, unknown>[]) || []) {
         const wamid = String(status.id || '');
         const mapped = mapMessageStatus(String(status.status || ''));
@@ -138,10 +210,16 @@ export function normalizeWebhookPayload(payload: Record<string, unknown>): Norma
       }
 
       if (field === 'account_update' || field === 'account_review_update') {
+        const info = (value.waba_info || {}) as Record<string, unknown>;
+        const accountEvent = String(value.event || '').toUpperCase();
+        const customerWabaId = String(info.waba_id || value.waba_id || '');
+        const ownerBusinessId = String(info.owner_business_id || value.owner_business_id || '');
         events.push({
           eventKey: webhookEventKey({ field, value }, ''),
-          eventType: field === 'account_review_update' ? 'account.review' : 'account.update',
-          wabaId,
+          eventType: PARTNER_ONBOARDING_EVENTS.has(accountEvent) ? 'account.partner_added' : field === 'account_review_update' ? 'account.review' : 'account.update',
+          wabaId: customerWabaId || wabaId,
+          accountEvent,
+          ownerBusinessId: ownerBusinessId || undefined,
         });
       }
     }

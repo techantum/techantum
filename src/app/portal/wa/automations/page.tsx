@@ -1,7 +1,12 @@
 'use client';
 
-import ResourcePage, { cellStatus } from '@/components/admin/wa-provider/ResourcePage';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 
-export default function PortalAutomationsPage() {
-  return <ResourcePage bare title="Automations" description="Simple workflows for your WhatsApp number." endpoint="/api/portal/wa/campaigns" columns={['Name', 'Status']} render={(row) => [String(row.name || ''), cellStatus(row.status)]} />;
+export default function Page() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/portal/wa');
+  }, [router]);
+  return null;
 }

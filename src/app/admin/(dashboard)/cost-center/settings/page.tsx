@@ -105,11 +105,47 @@ export default function CostCenterSettingsPage() {
           <Field label="Working days / month">
             <input className={inputClass} type="number" value={String(form.working_days_per_month)} onChange={(e) => set('working_days_per_month', e.target.value)} />
           </Field>
-          <Field label="Productive hours / day">
+          <Field label="Productive hours / day / person">
             <input className={inputClass} type="number" step="0.1" value={String(form.productive_hours_per_day)} onChange={(e) => set('productive_hours_per_day', e.target.value)} />
           </Field>
-          <Field label="Overhead formula (reference)" hint="Used as Monthly Ops ÷ (Working days × Productive hours)">
-            <input className={inputClass} value={String(form.overhead_formula)} onChange={(e) => set('overhead_formula', e.target.value)} />
+          <Field
+            label="Productive resources (headcount)"
+            hint="Team size used to spread monthly ops (e.g. 7 people)"
+          >
+            <input
+              className={inputClass}
+              type="number"
+              min={0.01}
+              step="1"
+              value={String(form.ops_resource_count ?? 1)}
+              onChange={(e) => set('ops_resource_count', e.target.value)}
+            />
+          </Field>
+          <Field
+            label="Utilization %"
+            hint="Share of productive hours that are billable (e.g. 80)"
+          >
+            <input
+              className={inputClass}
+              type="number"
+              min={1}
+              max={100}
+              step="1"
+              value={String(form.ops_utilization_pct ?? 80)}
+              onChange={(e) => set('ops_utilization_pct', e.target.value)}
+            />
+          </Field>
+          <Field
+            label="Overhead formula (reference)"
+            hint="Ops/hour = Monthly ops ÷ (resources × hours/person × utilization%)"
+          >
+            <input
+              className={inputClass}
+              value={String(
+                form.overhead_formula || 'monthly_ops / (resources × hours_per_person × utilization)'
+              )}
+              onChange={(e) => set('overhead_formula', e.target.value)}
+            />
           </Field>
           <Field label="Currency">
             <input className={inputClass} value={String(form.currency)} onChange={(e) => set('currency', e.target.value)} />
