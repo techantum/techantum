@@ -9,15 +9,18 @@ import { rememberProject, yt } from '@/components/admin/youtube/YoutubeFrame';
 import { partnerBtnPrimary, partnerBtnSecondary } from '@/components/partner/PartnerUi';
 import Icon from '@/components/ui/AppIcon';
 import { PlatformLogo } from '@/components/marketing/BrandIcons';
-import { platformCopy } from '@/lib/research/platforms';
+import { PLATFORM_COPY, asPlatform, platformCopy } from '@/lib/research/platforms';
 import { ProjectStatusBadge } from '@/components/admin/youtube/ProjectMarks';
+import { projectPath } from '@/lib/youtube/home-display';
 
 type Channel = {
   id: string;
   channel_name?: string;
   channel_handle?: string;
+  channel_url?: string | null;
   relationship?: string;
   thumbnail_url?: string | null;
+  platform?: string;
 };
 
 type ProjectDetail = {
@@ -59,7 +62,7 @@ export default function ProjectDetails({ projectId }: { projectId: string }) {
         const body = await yt(`projects/${projectId}`);
         if (cancelled) return;
         setProject(body);
-        rememberProject(projectId);
+        rememberProject(body.id);
         const [reportBody, analysisBody] = await Promise.all([
           yt(`projects/${projectId}/research-reports`).catch(() => ({ rows: [] })),
           yt(`projects/${projectId}/ai-analyses`).catch(() => ({ rows: [] })),
@@ -89,10 +92,14 @@ export default function ProjectDetails({ projectId }: { projectId: string }) {
   const copy = platformCopy(project.platform || 'youtube');
   const own = (project.channels || []).filter((row) => row.relationship === 'own');
   const competitors = (project.channels || []).filter((row) => row.relationship === 'competitor');
+  const linkedPlatforms = [...new Set(
+    (project.channels || [])
+      .map((row) => asPlatform(row.platform || project.platform || 'youtube'))
+  )];
 
   const openResearch = () => {
     rememberProject(project.id);
-    router.push(`/projects/${project.id}/research`);
+    router.push(projectPath(project, '/research'));
   };
 
   return (
@@ -108,7 +115,7 @@ export default function ProjectDetails({ projectId }: { projectId: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href={`/projects/${project.id}/edit`} className={partnerBtnSecondary}>Edit</Link>
+          <Link href={projectPath(project, '/edit')} className={partnerBtnSecondary}>Edit</Link>
           <button type="button" className={partnerBtnPrimary} onClick={openResearch}>
             <span className="inline-flex items-center gap-2">
               <Icon name="MagnifyingGlassIcon" size={16} />
@@ -133,10 +140,23 @@ export default function ProjectDetails({ projectId }: { projectId: string }) {
               <dd className="mt-1"><ProjectStatusBadge status={project.status || 'todo'} /></dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-400">Platform</dt>
-              <dd className="mt-1 inline-flex items-center gap-2 font-semibold text-slate-900">
-                <PlatformLogo platform={project.platform} className="h-5 w-5" />
-                {copy.label}
+              <dt className="text-xs text-slate-400">Platforms</dt>
+              <dd className="mt-1">
+                {linkedPlatforms.length ? (
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    {linkedPlatforms.map((id) => (
+                      <span key={id} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
+                        <PlatformLogo platform={id} className="h-4 w-4" />
+                        {PLATFORM_COPY[id].label}
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-900">
+                    <PlatformLogo platform={project.platform} className="h-5 w-5" />
+                    {copy.label}
+                  </span>
+                )}
               </dd>
             </div>
             <div>
@@ -175,26 +195,37 @@ export default function ProjectDetails({ projectId }: { projectId: string }) {
         <section className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Connected accounts</h2>
           <div className="mt-4 space-y-3">
-            {[...own, ...competitors].length ? [...own, ...competitors].map((channel) => (
-              <div key={channel.id} className="flex items-center gap-3 rounded-xl border border-slate-100 px-3 py-2.5">
-                {channel.thumbnail_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={channel.thumbnail_url} alt="" className="h-9 w-9 rounded-full object-cover" />
-                ) : (
-                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-violet-50 text-xs font-bold text-violet-700">
-                    {String(channel.channel_name || 'C').slice(0, 1).toUpperCase()}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-slate-900">{channel.channel_name || 'Untitled'}</p>
-                  <p className="text-xs text-slate-400">
-                    {channel.channel_handle ? `@${String(channel.channel_handle).replace(/^@/, '')}` : '—'} · {channel.relationship === 'own' ? `Own ${copy.entity}` : 'Competitor'}
-                  </p>
+            {[...own, ...competitors].length ? [...own, ...competitors].map((channel) => {
+              const channelPlatform = asPlatform(channel.platform || project.platform || 'youtube');
+              const channelCopy = PLATFORM_COPY[channelPlatform];
+              return (
+                <div key={channel.id} className="flex items-center gap-3 rounded-xl border border-slate-100 px-3 py-2.5">
+                  <PlatformLogo platform={channelPlatform} className="h-5 w-5 shrink-0" />
+                  {channel.thumbnail_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={channel.thumbnail_url} alt="" className="h-9 w-9 rounded-full object-cover" />
+                  ) : (
+                    <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-violet-50 text-xs font-bold text-violet-700">
+                      {String(channel.channel_name || 'C').slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-slate-900">{channel.channel_name || 'Untitled'}</p>
+                    <p className="truncate text-xs text-slate-400">
+                      {channel.channel_handle
+                        ? `@${String(channel.channel_handle).replace(/^@/, '')}`
+                        : channel.channel_url || '—'}
+                      {' · '}
+                      {channel.relationship === 'own' ? `Own ${channelCopy.entity}` : 'Competitor'}
+                      {' · '}
+                      {channelCopy.label}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            )) : (
+              );
+            }) : (
               <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-sm text-slate-500">
-                No accounts connected yet. Open Research to add your own {copy.entity} and competitors.
+                No accounts connected yet. Open Research to add your own social accounts and competitors.
               </p>
             )}
           </div>

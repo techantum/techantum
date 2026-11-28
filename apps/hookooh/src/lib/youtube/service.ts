@@ -81,11 +81,22 @@ export async function sessionAccess(role: string, userId: string) {
   return { role, permissions: permissionsForRole(role, grants) };
 }
 
+const settingsCache = globalThis as typeof globalThis & {
+  hookoohYtSettings?: { at: number; row: Record<string, unknown> | null };
+  hookoohMetaAppliedAt?: number;
+};
+
 async function settingsRow() {
+  const cached = settingsCache.hookoohYtSettings;
+  if (cached && Date.now() - cached.at < 60_000) return cached.row;
   const existing = await q(undefined, `SELECT * FROM youtube_module_settings WHERE id=1`);
-  if (existing.rows[0]) return existing.rows[0];
+  if (existing.rows[0]) {
+    settingsCache.hookoohYtSettings = { at: Date.now(), row: existing.rows[0] as Record<string, unknown> };
+    return existing.rows[0];
+  }
   await q(undefined, `INSERT INTO youtube_module_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
   const { rows } = await q(undefined, `SELECT * FROM youtube_module_settings WHERE id=1`);
+  settingsCache.hookoohYtSettings = { at: Date.now(), row: (rows[0] as Record<string, unknown>) || null };
   return rows[0];
 }
 
@@ -96,6 +107,8 @@ function putEnvIfEmpty(key: string, value: string) {
 }
 
 export async function applySavedMetaCredentials() {
+  const appliedAt = settingsCache.hookoohMetaAppliedAt || 0;
+  if (Date.now() - appliedAt < 60_000 && process.env.META_APP_ID) return;
   try {
     const row = await settingsRow();
     if (row?.meta_app_id) putEnvIfEmpty('META_APP_ID', String(row.meta_app_id));
@@ -114,6 +127,7 @@ export async function applySavedMetaCredentials() {
         /* Saved ads token could not be read. */
       }
     }
+    settingsCache.hookoohMetaAppliedAt = Date.now();
   } catch {
     /* Settings table may not have Meta columns yet. */
   }

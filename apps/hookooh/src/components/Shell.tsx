@@ -65,7 +65,7 @@ function itemIsActive(pathname: string, href: string, key?: string) {
     );
   }
   if (key === 'setup') {
-    return ['/settings', '/cms', '/branding', '/youtube/ai-training', '/youtube/hookooh'].some(
+    return ['/settings', '/cms', '/branding', '/youtube/ai-training', '/youtube/hookooh', '/settings/platforms'].some(
       (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
     );
   }
@@ -81,11 +81,11 @@ function itemIsActive(pathname: string, href: string, key?: string) {
   }
   if (path === '/superadmin') return pathname === '/superadmin';
   if (path === '/admin') return pathname === '/admin';
-  if (path === '/youtube/quick-analysis') {
-    return pathname.startsWith('/youtube/quick-analysis') || pathname.startsWith('/youtube/quick-research');
-  }
   if (path === '/youtube/quick-reports') {
-    return pathname.startsWith('/youtube/quick-reports') || pathname.startsWith('/youtube/quick-report');
+    return pathname.startsWith('/youtube/quick-reports')
+      || pathname.startsWith('/youtube/quick-report')
+      || pathname.startsWith('/youtube/quick-analysis')
+      || pathname.startsWith('/youtube/quick-research');
   }
   if (path === '/youtube/ai-training' || path === '/youtube/hookooh') {
     return pathname.startsWith('/youtube/ai-training') || pathname.startsWith('/youtube/hookooh');

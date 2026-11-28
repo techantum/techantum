@@ -54,6 +54,26 @@ export function projectInitials(name: string) {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
+/** URL-safe project segment from the project name. */
+export function projectSlug(name?: string | null) {
+  const slug = String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'project';
+}
+
+/** App path for a project, e.g. /projects/gear-reviews/research */
+export function projectPath(
+  project: { id?: string | null; name?: string | null; project_code?: string | null },
+  suffix = '',
+) {
+  const segment = projectSlug(project.name) || String(project.project_code || project.id || 'project');
+  const path = suffix ? (suffix.startsWith('/') ? suffix : `/${suffix}`) : '';
+  return `/projects/${encodeURIComponent(segment)}${path}`;
+}
+
 export function formatAgo(value: string | Date | null | undefined) {
   if (!value) return '';
   const then = value instanceof Date ? value : new Date(value);

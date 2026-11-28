@@ -1,7 +1,6 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import QuickVideoWizard from '@/components/admin/youtube/QuickVideoWizard';
-
-export default function NewQuickAnalysisPage() {
-  return <QuickVideoWizard intent="analysis" />;
+/** Quick Analysis merged into Reports. */
+export default function QuickAnalysisNewRedirectPage() {
+  redirect('/youtube/quick-reports/new');
 }

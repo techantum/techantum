@@ -156,8 +156,12 @@ function relatedVideos(item: Record<string, any>, videos: Record<string, any>[])
 
 export default function AnalysisComplete({
   analysis,
+  initialTab,
+  hideChrome = false,
 }: {
   analysis: Record<string, any>;
+  initialTab?: string;
+  hideChrome?: boolean;
   onStatus?: (id: string, status: string) => void;
 }) {
   const projectId = useProjectId();
@@ -177,8 +181,13 @@ export default function AnalysisComplete({
   const recommendations = Array.isArray(current?.actions) && current.actions.length
     ? current.actions
     : Array.isArray(insights?.recommendations) ? insights.recommendations : [];
-  const [tab, setTab] = useState<string>('overview');
-  const tabs = hasInsights ? [...TABS, { id: 'insights', label: 'Key Insights', icon: 'LightBulbIcon' }] : [...TABS];
+  const [tab, setTab] = useState<string>(initialTab || 'overview');
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+  const tabs = hasInsights
+    ? [...TABS, { id: 'insights', label: 'Key Insights', icon: 'LightBulbIcon' }, { id: 'recommendations', label: 'Recommendations', icon: 'LightBulbIcon' }]
+    : [...TABS, { id: 'recommendations', label: 'Recommendations', icon: 'LightBulbIcon' }];
   const openTab = (id: string) => {
     const y = typeof window !== 'undefined' ? window.scrollY : 0;
     setTab(id);
@@ -227,8 +236,13 @@ export default function AnalysisComplete({
     setError('');
     setMessage('');
     try {
-      if (download) await saveAndDownloadAnalysisReport(projectId, current);
-      else await saveAnalysisAsReport(projectId, current);
+      const payload = {
+        id: String(current.id),
+        name: current.name,
+        session_id: current.session_id || null,
+      };
+      if (download) await saveAndDownloadAnalysisReport(projectId, payload, 'competitor', payload.session_id || undefined);
+      else await saveAnalysisAsReport(projectId, payload, 'competitor', payload.session_id || undefined);
       setMessage(download ? 'Report downloaded and saved to Reports.' : 'Comparison saved to Reports.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the report');
@@ -248,18 +262,20 @@ export default function AnalysisComplete({
 
   return (
     <div className="space-y-5 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="min-w-0 font-bricolage text-2xl font-semibold text-slate-900">{current?.name || 'Video comparison'}</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={partnerBtnPrimary} onClick={() => setInsightsOpen(true)}>
-            <Icon name="LightBulbIcon" size={16} /> {hasInsights ? 'Refresh key insights' : 'Key Insights'}
-          </button>
-          <button type="button" className={partnerBtnSecondary} disabled={!!busy} onClick={() => saveReport(false)}>
-            <Icon name="BookmarkIcon" size={16} /> {busy === 'save' ? 'Saving…' : 'Save Comparison'}
-          </button>
-          <Link className={partnerBtnSecondary} href={`${base}/reports`}>View in Reports</Link>
+      {!hideChrome ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="min-w-0 font-bricolage text-2xl font-semibold text-slate-900">{current?.name || 'Video comparison'}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={partnerBtnPrimary} onClick={() => setInsightsOpen(true)}>
+              <Icon name="LightBulbIcon" size={16} /> {hasInsights ? 'Refresh key insights' : 'Key Insights'}
+            </button>
+            <button type="button" className={partnerBtnSecondary} disabled={!!busy} onClick={() => saveReport(false)}>
+              <Icon name="BookmarkIcon" size={16} /> {busy === 'save' ? 'Saving…' : 'Save Comparison'}
+            </button>
+            <Link className={partnerBtnSecondary} href={`${base}/reports`}>View in Reports</Link>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {error ? <p className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{error}</p> : null}
       {message ? <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm text-emerald-800">{message}</p> : null}
@@ -270,20 +286,22 @@ export default function AnalysisComplete({
         </p>
       ) : (
         <>
-          <div className="sticky top-[var(--yt-sticky)] z-30 -mx-4 h-14 border-y border-slate-200 bg-white px-4 shadow-[0_8px_16px_-12px_rgba(15,23,42,0.35)] sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-            <div className="flex h-full flex-nowrap gap-1 overflow-x-auto">
-              {tabs.map((item, index) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => openTab(item.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 text-sm font-semibold ${tab === item.id ? 'border-secondary text-secondary' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
-                >
-                  <NavIcon name={item.icon} itemKey={item.id} delay={index * 90} className="h-7 w-7 rounded-lg" size={14} /> {item.label}
-                </button>
-              ))}
+          {!hideChrome ? (
+            <div className="sticky top-[var(--yt-sticky)] z-30 -mx-4 h-14 border-y border-slate-200 bg-white px-4 shadow-[0_8px_16px_-12px_rgba(15,23,42,0.35)] sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              <div className="flex h-full flex-nowrap gap-1 overflow-x-auto">
+                {tabs.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openTab(item.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 text-sm font-semibold ${tab === item.id ? 'border-secondary text-secondary' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+                  >
+                    <NavIcon name={item.icon} itemKey={item.id} delay={index * 90} className="h-7 w-7 rounded-lg" size={14} /> {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div className="min-h-[calc(100dvh-var(--yt-sticky)-3.5rem)] [overflow-anchor:none]">
           {tab === 'overview' ? (
@@ -669,6 +687,30 @@ export default function AnalysisComplete({
                   </>
                 );
               })()}
+            </section>
+          ) : null}
+
+          {tab === 'recommendations' ? (
+            <section className="space-y-4">
+              {recommendations.length ? (
+                <div className="space-y-3">
+                  {recommendations.map((item: Record<string, any>, index: number) => (
+                    <article key={item.id || item.title || index} className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${item.priority === 'P1' ? 'bg-rose-100 text-rose-700' : item.priority === 'P3' ? 'bg-slate-100 text-slate-600' : 'bg-amber-100 text-amber-800'}`}>
+                          {item.priority || item.category || 'Tip'}
+                        </span>
+                        <p className="font-semibold text-slate-900">{item.title || `Recommendation ${index + 1}`}</p>
+                      </div>
+                      {item.description || item.detail ? <p className="mt-2 text-sm leading-6 text-slate-600">{item.description || item.detail}</p> : null}
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">
+                  Recommendations appear after you generate Key Insights for this analysis.
+                </p>
+              )}
             </section>
           ) : null}
 

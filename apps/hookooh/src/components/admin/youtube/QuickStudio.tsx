@@ -57,8 +57,8 @@ export default function QuickStudio({ intent, embedded = false }: { intent: 'ana
     const saved = await yt('projects', {
       method: 'POST',
       body: JSON.stringify({
-        name: intent === 'report' ? `Quick Report · ${new Date().toISOString().slice(0, 10)}` : `Quick Analysis · ${new Date().toISOString().slice(0, 10)}`,
-        objective: intent === 'report' ? 'Ad-hoc comparison report' : 'Ad-hoc channel analysis',
+        name: `Report · ${new Date().toISOString().slice(0, 10)}`,
+        objective: 'Ad-hoc comparison report',
         status: 'todo',
       }),
     });
@@ -194,7 +194,7 @@ export default function QuickStudio({ intent, embedded = false }: { intent: 'ana
     <div className="space-y-5">
       {embedded ? null : (
         <AdminPageHeader
-          title={intent === 'report' ? 'Quick Report' : 'Quick Analysis'}
+          title="Reports"
           backHref={base}
           backLabel="Back"
         />

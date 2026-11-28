@@ -314,15 +314,15 @@ export async function exportResearch(params: {
   projectName?: string;
 }) {
   if (currentYoutubePartnerId() && !params.projectId) throw new FinanceNotFoundError('Research project not found');
-  if (params.projectId) await assertYoutubeProject(params.projectId);
+  const resolvedProjectId = params.projectId ? await assertYoutubeProject(params.projectId) : '';
   const format = params.format === 'csv' ? 'csv' : params.format === 'pdf' ? 'pdf' : params.format === 'docx' ? 'docx' : 'xlsx';
   const type = params.type || 'videos';
   const topicId = params.topicId || '';
   const channelIds = (params.channelIds || []).filter(Boolean);
   if (params.channelId) channelIds.push(params.channelId);
-  const sourceRows = params.projectId
+  const sourceRows = resolvedProjectId
     ? await projectExportRows({
-      projectId: params.projectId,
+      projectId: resolvedProjectId,
       channelIds,
       videoIds: params.videoIds,
       topicId,

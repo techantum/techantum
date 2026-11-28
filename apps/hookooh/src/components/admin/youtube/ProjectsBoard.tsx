@@ -11,9 +11,11 @@ import { partnerBtnPrimary, partnerBtnSecondary, partnerInput } from '@/componen
 import Icon from '@/components/ui/AppIcon';
 import NavIcon from '@/components/ui/NavIcon';
 import type { HomeProject } from '@/lib/youtube/home-display';
+import { projectPath } from '@/lib/youtube/home-display';
 import { asProjectStatus } from '@/lib/youtube/project-status';
 import IndustryBadge from '@/components/admin/youtube/IndustryBadge';
-import { PLATFORM_COPY, RESEARCH_PLATFORMS } from '@/lib/research/platforms';
+import { useResearchPlatforms } from '@/components/admin/youtube/useResearchPlatforms';
+import { asPlatform } from '@/lib/research/platforms';
 
 type Counts = { all: number; todo: number; active: number; completed: number };
 
@@ -25,11 +27,11 @@ function formatCreated(value?: string) {
 }
 
 function projectHref(project: HomeProject) {
-  return `/projects/${project.id}`;
+  return projectPath(project);
 }
 
 function editHref(project: HomeProject) {
-  return `/projects/${project.id}/edit`;
+  return projectPath(project, '/edit');
 }
 
 export default function ProjectsBoard() {
@@ -37,6 +39,7 @@ export default function ProjectsBoard() {
   const searchParams = useSearchParams();
   const access = useYoutubeAccess();
   const manage = allow(access, 'youtube_research.channels.manage');
+  const { platforms: catalogPlatforms } = useResearchPlatforms({ enabledOnly: true });
 
   const initialPlatform = searchParams.get('platform') || 'all';
   const initialIndustry = searchParams.get('industry') || '';
@@ -135,7 +138,7 @@ export default function ProjectsBoard() {
 
   const goResearch = (project: HomeProject) => {
     rememberProject(project.id);
-    router.push(`/projects/${project.id}/research`);
+    router.push(projectPath(project, '/research'));
   };
 
   const run = async (id: string, work: () => Promise<void>) => {
@@ -226,8 +229,8 @@ export default function ProjectsBoard() {
             aria-label="Filter by platform"
           >
             <option value="all">All Platforms</option>
-            {RESEARCH_PLATFORMS.map((id) => (
-              <option key={id} value={id}>{PLATFORM_COPY[id].label}</option>
+            {catalogPlatforms.map((row) => (
+              <option key={row.id} value={asPlatform(row.code)}>{row.name}</option>
             ))}
           </select>
         ) : null}

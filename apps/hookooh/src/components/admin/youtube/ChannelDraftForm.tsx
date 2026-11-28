@@ -19,8 +19,9 @@ export default function ChannelDraftForm({
   compact = false,
   modal = false,
   competitorCount = 0,
-  competitorLimit = 5,
+  competitorLimit = 3,
   platform = 'youtube',
+  sessionId = '',
   onSaved,
   onCancel,
 }: {
@@ -32,6 +33,7 @@ export default function ChannelDraftForm({
   competitorCount?: number;
   competitorLimit?: number;
   platform?: ResearchPlatform | string;
+  sessionId?: string;
   onSaved: (result?: Record<string, any>) => Promise<void>;
   onCancel?: () => void;
 }) {
@@ -68,13 +70,23 @@ export default function ChannelDraftForm({
     }
     if (own && hasOwn && !window.confirm(`Replace the current own ${copy.entity}? The previous one stays in the project as a competitor.`)) return;
     if (!own && competitorCount >= competitorLimit) {
-      setError(`This project already has ${competitorLimit} competitors.`);
+      setError(sessionId
+        ? `This research already has ${competitorLimit} competitors.`
+        : `This project already has ${competitorLimit} competitors.`);
       return;
     }
     setPending('save');
     try {
       await overlay.run(own ? `Connecting your ${copy.entity}…` : `Adding competitor ${copy.entity}…`, async () => {
-        const saved = await yt(`projects/${projectId}/channels`, { method: 'POST', body: JSON.stringify({ input: pageInputFor(preview), relationship, page: preview }) });
+        const saved = sessionId
+          ? await yt(`research-sessions/${sessionId}/channels`, {
+              method: 'POST',
+              body: JSON.stringify({ input: pageInputFor(preview), page: preview, platform: copy.id }),
+            })
+          : await yt(`projects/${projectId}/channels`, {
+              method: 'POST',
+              body: JSON.stringify({ input: pageInputFor(preview), relationship, page: preview, platform: copy.id }),
+            });
         setPreview(null);
         setInput('');
         await onSaved(saved);

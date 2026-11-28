@@ -11,7 +11,7 @@ export default async function SettingsPage() {
   if (!actor) return null;
   const access = await resolveAccess(actor.account, actor.role);
   return (
-    <div className="max-w-xl space-y-4">
+    <div className="max-w-3xl space-y-4">
       <h1 className="font-bricolage text-3xl font-bold text-slate-900">Settings</h1>
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Signed in as</p>
@@ -28,12 +28,7 @@ export default async function SettingsPage() {
         </section>
       ) : (
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-sm text-slate-600">Platform workspace. YouTube API credentials are managed under YouTube Settings.</p>
-          {isSuperAdmin(actor.role) ? (
-            <Link href="/youtube/settings" className="mt-3 inline-flex rounded-full bg-violet-600 px-4 py-2 text-sm font-semibold text-white">
-              Open YouTube Settings
-            </Link>
-          ) : null}
+          <p className="text-sm text-slate-600">Platform workspace. Manage social media integrations from Setup → Platform Management.</p>
         </section>
       )}
       {isSuperAdmin(actor.role) ? <HookoohSettingsPanel /> : null}

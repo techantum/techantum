@@ -13,6 +13,7 @@ import { partnerBtnPrimary, partnerBtnSecondary } from '@/components/partner/Par
 import { PlatformLogo } from '@/components/marketing/BrandIcons';
 import Icon from '@/components/ui/AppIcon';
 import { platformCopy } from '@/lib/research/platforms';
+import { projectPath } from '@/lib/youtube/home-display';
 import { COMPARISON_UNAVAILABLE, type GapVideo } from '@/lib/youtube/gap-cards';
 import { lengthLabel } from '@/lib/youtube/parse';
 
@@ -179,7 +180,7 @@ function ReportView() {
       // Snapshot reports are persisted on create; confirm and send user to the project reports list.
       await yt(`projects/${projectId}/research-reports/${reportId}`);
       setSavedNote('Report saved. Opening Research Reports…');
-      router.push(`/projects/${projectId}/research/reports`);
+      router.push(projectPath({ id: projectId, name: projectName, project_code: projectCode }, '/research/reports'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not confirm saved report');
     } finally {
@@ -202,7 +203,7 @@ function ReportView() {
         <p className="text-sm text-slate-500">
           <Link href="/projects" className="font-medium text-violet-700">Projects</Link>
           {' › '}
-          <Link href={`/projects/${projectId}`} className="font-medium text-violet-700">{projectName || 'Project'}</Link>
+          <Link href={projectPath({ id: projectId, name: projectName, project_code: projectCode })} className="font-medium text-violet-700">{projectName || 'Project'}</Link>
           {' › '}
           <Link href={researchContentPath(base)} className="font-medium text-violet-700">Research</Link>
           {' › '}

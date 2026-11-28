@@ -6,9 +6,11 @@ import { Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type R
 import { createPortal } from 'react-dom';
 import AdminAlert from '@/components/admin/AdminAlert';
 import AdminButton from '@/components/admin/AdminButton';
+import AnalysisComplete from '@/components/admin/youtube/AnalysisComplete';
 import AnalyseModal, { type AnalyseConfig } from '@/components/admin/youtube/AnalyseModal';
 import ChannelDraftForm from '@/components/admin/youtube/ChannelDraftForm';
 import PageLoader from '@/components/admin/youtube/PageLoader';
+import { saveAnalysisAsReport } from '@/components/admin/youtube/research-ui';
 import { csvValues, FilterMenu } from '@/components/admin/youtube/FilterMenu';
 import { DATE_PRESETS, EMPTY_FILTERS, PlacementBadge, applyPreset, handleLabel, type ResearchFilterOptions } from '@/components/admin/youtube/research-ui';
 import FetchVideosOverlay from '@/components/admin/youtube/FetchVideosOverlay';
@@ -20,9 +22,9 @@ import { partnerBtnPrimary, partnerBtnSecondary, partnerInput } from '@/componen
 import Icon from '@/components/ui/AppIcon';
 import NavIcon from '@/components/ui/NavIcon';
 import SafeImage from '@/components/ui/SafeImage';
-import { formatAgo } from '@/lib/youtube/home-display';
+import { formatAgo, projectPath } from '@/lib/youtube/home-display';
 import { lengthLabel } from '@/lib/youtube/parse';
-import { MAX_PROJECT_COMPETITORS } from '@/lib/youtube/workspace-nav';
+import { MAX_ANALYZE_VIDEOS, MAX_PROJECT_COMPETITORS } from '@/lib/youtube/workspace-nav';
 
 const AVATAR_TONES = [
   'bg-orange-100 text-orange-700',
@@ -94,11 +96,26 @@ function Explorer() {
   const [researchTab, setResearchTab] = useState('videos');
   const [projectMeta, setProjectMeta] = useState<{ name?: string; project_code?: string | null } | null>(null);
   const [urlDraft, setUrlDraft] = useState('');
+  const [sessionStatus, setSessionStatus] = useState('new');
+  const [sessionAnalysis, setSessionAnalysis] = useState<Record<string, any> | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const sessionId = search?.get('session') || (typeof window !== 'undefined' ? window.sessionStorage.getItem('hookooh_research_session') || '' : '');
+  const analysisReady = sessionStatus === 'analysis_completed' || Boolean(sessionAnalysis?.id);
+
+  const RESEARCH_TAB_TO_ANALYSIS: Record<string, string> = {
+    insights: 'overview',
+    audience: 'audience',
+    themes: 'content',
+    keywords: 'seo',
+    recommendations: 'recommendations',
+  };
   const own = channels.find((channel) => channel.relationship === 'own');
-  const competitors = channels.filter((channel) => channel.relationship === 'competitor');
+  const competitors = sessionId
+    ? channels.filter((channel) => channel.relationship !== 'own')
+    : channels.filter((channel) => channel.relationship === 'competitor');
   const competitorSlots = [0, 1, 2].map((index) => competitors[index] || null);
+  const hasFetched = Boolean(total || rows.length);
 
   const videoQuery = (nextPage: number, next: typeof filters, channelIds: string[]) => {
     const params = new URLSearchParams({
@@ -125,6 +142,23 @@ function Explorer() {
   };
 
   const load = async (nextPage = 1, next = filters, channelRows = channels) => {
+    if (sessionId) {
+      const params = new URLSearchParams({
+        q: next.q || '',
+        channelIds: idsFor(next, channelRows).join(','),
+        from: next.from || '',
+        to: next.to || '',
+        content: next.content || '',
+        placement: next.placement || '',
+        sort: next.sort || 'published_at',
+        page: String(nextPage),
+        pageSize: '20',
+      });
+      const body = await yt(`research-sessions/${sessionId}/videos?${params.toString()}`);
+      setRows(body.rows || []);
+      setTotal(body.total || 0);
+      return body;
+    }
     const ids = idsFor(next, channelRows);
     const body = ids.length
       ? await yt(`projects/${projectId}/videos?${videoQuery(nextPage, next, ids)}`)
@@ -140,13 +174,21 @@ function Explorer() {
     setError('');
     setMessage('');
     try {
-      const imported = await yt(`projects/${projectId}/import`, {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: 'available',
-          channel_ids: channelRows.map((channel) => channel.id).filter(Boolean),
-        }),
-      });
+      const imported = sessionId
+        ? await yt(`research-sessions/${sessionId}/import`, {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: 'available',
+              channel_ids: channelRows.map((channel) => channel.id).filter(Boolean),
+            }),
+          })
+        : await yt(`projects/${projectId}/import`, {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: 'available',
+              channel_ids: channelRows.map((channel) => channel.id).filter(Boolean),
+            }),
+          });
       const failed = (imported.results || []).filter((job: { error?: string | null }) => job.error);
       const running = failed.filter((job: { error?: string | null }) => /already running/i.test(String(job.error || '')));
       if (running.length) {
@@ -159,14 +201,29 @@ function Explorer() {
       }
       const body = await load(1, next, channelRows);
       let options = filterOptions;
-      try {
-        options = await yt(`projects/${projectId}/filters${next.channelIds ? `?channelIds=${next.channelIds}` : ''}`);
-        setFilterOptions(options);
-      } catch {
-        /* Table data is more important than filter counts. */
+      if (!sessionId) {
+        try {
+          options = await yt(`projects/${projectId}/filters${next.channelIds ? `?channelIds=${next.channelIds}` : ''}`);
+          setFilterOptions(options);
+        } catch {
+          /* Table data is more important than filter counts. */
+        }
+      } else {
+        setFilterOptions({
+          placement: [
+            { id: 'organic', count: Number(body.total || 0) },
+            { id: 'paid', count: 0 },
+          ],
+        });
+        options = {
+          placement: [
+            { id: 'organic', count: Number(body.total || 0) },
+            { id: 'paid', count: 0 },
+          ],
+        };
       }
       const failedPages = failed.filter((job: { error?: string | null }) => !/already running/i.test(String(job.error || '')));
-      const posts = Number((options.placement || []).find((item) => item.id === 'organic')?.count || 0);
+      const posts = Number((options.placement || []).find((item) => item.id === 'organic')?.count || body.total || 0);
       const ads = Number((options.placement || []).find((item) => item.id === 'paid')?.count || 0);
       const summary = splitFetchMessage(copy, posts, ads);
       setMessage(
@@ -174,6 +231,8 @@ function Explorer() {
           ? `${summary} ${failedPages.length} ${copy.entity}${failedPages.length === 1 ? '' : 's'} returned no public ${copy.contentPlural}.`
           : summary,
       );
+      setSelected([]);
+      setPicked({});
       return body;
     } catch (err) {
       setError(err instanceof Error ? err.message : `Could not fetch ${copy.contentPlural} from these ${copy.entityPlural}`);
@@ -188,34 +247,76 @@ function Explorer() {
   };
 
   const reloadChannels = async () => {
-    const channelRows = await yt(`projects/${projectId}/channels`);
-    setChannels(channelRows);
-    return channelRows;
+    const channelRows = sessionId
+      ? await yt(`research-sessions/${sessionId}/channels`)
+      : await yt(`projects/${projectId}/channels`);
+    setChannels(Array.isArray(channelRows) ? channelRows : channelRows.rows || []);
+    return Array.isArray(channelRows) ? channelRows : channelRows.rows || [];
   };
 
   useEffect(() => {
     if (!projectId) return;
-    const channelIds = search?.get('channel') || '';
+    if (sessionId && typeof window !== 'undefined') {
+      window.sessionStorage.setItem('hookooh_research_session', sessionId);
+    }
     (async () => {
       try {
-        const [channelRows, projectBody] = await Promise.all([
+        if (!sessionId) {
+          setChannels([]);
+          setRows([]);
+          setTotal(0);
+          setSelected([]);
+          setPicked({});
+          setFilterOptions({});
+          const projectBody = await yt(`projects/${projectId}`).catch(() => null);
+          if (projectBody) setProjectMeta({ name: projectBody.name, project_code: projectBody.project_code });
+          setError('Start research from New Research → Select Platform so a fresh research session is created.');
+          setLoading(false);
+          return;
+        }
+        const [channelRows, projectBody, sessionBody] = await Promise.all([
           reloadChannels(),
-          yt(`projects/${projectId}`).catch(() => null),
+          yt(`projects/${projectId}?lite=1`).catch(() => null),
+          yt(`research-sessions/${sessionId}`).catch(() => null),
         ]);
         if (projectBody) setProjectMeta({ name: projectBody.name, project_code: projectBody.project_code });
-        const filterTask = yt(`projects/${projectId}/filters${channelIds ? `?channelIds=${channelIds}` : ''}`)
-          .then((options) => setFilterOptions(options))
-          .catch(() => undefined);
-        const listed = await load(1, filters, channelRows);
-        const empty = !(listed.total || listed.rows?.length);
-        if (canImport && channelRows.length && empty) {
-          const targets = channelIds
-            ? channelRows.filter((channel: Record<string, any>) => channel.id === channelIds || channel.youtube_channel_id === channelIds)
-            : channelRows;
-          await fetchFromChannels(targets.length ? targets : channelRows);
+        setSelected([]);
+        setPicked({});
+        setFilters({ ...EMPTY_FILTERS, channelIds: '', sort: 'published_at', placement: 'organic' });
+        setRange('all');
+        setSessionStatus(String(sessionBody?.status || 'new'));
+        setSessionAnalysis(null);
+        setResearchTab('videos');
+        const hasData = sessionBody?.status === 'data_fetched' || sessionBody?.status === 'analysis_completed' || sessionBody?.video_count > 0;
+        if (hasData) {
+          await load(1, { ...EMPTY_FILTERS, sort: 'published_at', placement: 'organic' }, channelRows);
+        } else {
+          setRows([]);
+          setTotal(0);
         }
         setLoading(false);
-        await filterTask;
+        if (sessionBody?.latest_analysis_id || sessionBody?.status === 'analysis_completed') {
+          const latestId = sessionBody?.latest_analysis_id;
+          if (latestId) {
+            yt(`projects/${projectId}/ai-analyses/${latestId}`)
+              .then((analysis) => {
+                setSessionAnalysis(analysis);
+                setSessionStatus('analysis_completed');
+              })
+              .catch(() => undefined);
+          } else {
+            yt(`projects/${projectId}/ai-analyses?session=${encodeURIComponent(sessionId)}`)
+              .then(async (listed) => {
+                const rows = Array.isArray(listed) ? listed : listed?.rows || [];
+                const id = rows[0]?.id;
+                if (!id) return;
+                const analysis = await yt(`projects/${projectId}/ai-analyses/${id}`);
+                setSessionAnalysis(analysis);
+                setSessionStatus('analysis_completed');
+              })
+              .catch(() => undefined);
+          }
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : `Could not load ${copy.contentPlural}`);
       } finally {
@@ -223,7 +324,7 @@ function Explorer() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
+  }, [projectId, sessionId]);
 
   useEffect(() => {
     const add = search?.get('add');
@@ -244,18 +345,23 @@ function Explorer() {
 
   const toggle = (id: string, video?: Record<string, any>) => {
     setSelected((current) => {
-      const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id].slice(0, 12);
-      return next;
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      if (current.length >= MAX_ANALYZE_VIDEOS) {
+        setError(`You can select a maximum of ${MAX_ANALYZE_VIDEOS} videos for analysis.`);
+        return current;
+      }
+      setError('');
+      return [...current, id];
     });
     setPicked((current) => {
       if (current[id]) {
         const { [id]: _removed, ...rest } = current;
         return rest;
       }
+      if (selected.length >= MAX_ANALYZE_VIDEOS) return current;
       const row = video || rows.find((item) => item.id === id);
       if (!row) return current;
-      const entries = Object.entries({ ...current, [id]: row }).slice(-12);
-      return Object.fromEntries(entries);
+      return { ...current, [id]: row };
     });
   };
 
@@ -272,8 +378,12 @@ function Explorer() {
       setError('Select at least one video to analyze.');
       return;
     }
+    if (selected.length > MAX_ANALYZE_VIDEOS) {
+      setError(`You can select a maximum of ${MAX_ANALYZE_VIDEOS} videos for analysis.`);
+      return;
+    }
     setError('');
-    void generateReport();
+    setAnalyseOpen(true);
   };
 
   const openCompare = () => {
@@ -326,16 +436,29 @@ function Explorer() {
       devices: config.devices,
       audienceNotes: config.audienceNotes,
       outputs: ['improve_existing', 'gap_report'],
+      session_id: sessionId || undefined,
     }),
   });
 
   const runAnalysis = async (config: AnalyseConfig) => {
     setBusy('summary');
     setError('');
+    setMessage('');
     try {
       const analysis = await createAnalysis(config, 'Video comparison', 'compare');
+      await saveAnalysisAsReport(projectId, analysis, 'competitor', sessionId || undefined);
+      setSessionAnalysis(analysis);
+      setSessionStatus('analysis_completed');
+      if (sessionId && typeof window !== 'undefined') {
+        window.sessionStorage.setItem(`hookooh_session_ready_${sessionId}`, '1');
+      }
       setAnalyseOpen(false);
-      router.push(`${base}/channel-compare?id=${analysis.id}`);
+      setSelected([]);
+      setPicked({});
+      setMessage('Analysis saved as a new report for this research session.');
+      setResearchTab('insights');
+      const sessionQuery = sessionId ? `&session=${encodeURIComponent(sessionId)}` : '';
+      router.push(`${base}/channel-compare?id=${analysis.id}${sessionQuery}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate the analysis');
     } finally {
@@ -343,23 +466,32 @@ function Explorer() {
     }
   };
 
-  const headerAction = useMemo(() => (
-    <>
-      {manage ? (
-        <Link href={`${base}/channels?from=research`} className={partnerBtnSecondary}>
-          <Icon name="UserGroupIcon" size={16} /> Channel management
-        </Link>
-      ) : null}
-      <button
-        type="button"
-        className={partnerBtnPrimary}
-        disabled={Boolean(busy)}
-        onClick={() => { if (selected.length >= 2) setAnalyseOpen(true); else router.push(`${base}/channel-compare`); }}
-      >
-        <Icon name="LightBulbIcon" size={16} /> Analyse results
-      </button>
-    </>
-  ), [base, busy, manage, router, selected.length]);
+  const headerAction = useMemo(() => {
+    const sessionQuery = sessionId ? `?session=${encodeURIComponent(sessionId)}` : '';
+    return (
+      <>
+        {manage ? (
+          <Link href={`${base}/channels?from=research`} className={partnerBtnSecondary}>
+            <Icon name="UserGroupIcon" size={16} /> Channel management
+          </Link>
+        ) : null}
+        <button
+          type="button"
+          className={partnerBtnPrimary}
+          disabled={Boolean(busy) || (!analysisReady && !selected.length)}
+          onClick={() => {
+            if (selected.length >= 1) {
+              setAnalyseOpen(true);
+              return;
+            }
+            if (analysisReady) router.push(`${base}/channel-compare${sessionQuery}`);
+          }}
+        >
+          <Icon name="LightBulbIcon" size={16} /> Analyse results
+        </button>
+      </>
+    );
+  }, [analysisReady, base, busy, manage, router, selected.length, sessionId]);
 
   useYoutubeRailActions(headerAction);
 
@@ -389,11 +521,17 @@ function Explorer() {
   };
 
   const removeChannel = async (row: Record<string, any>) => {
-    if (!window.confirm(`Remove ${row.channel_name || row.youtube_channel_id} from this project?`)) return;
+    if (!window.confirm(`Remove ${row.channel_name || row.youtube_channel_id} from this research?`)) return;
     setBusy(`remove:${row.id}`);
     try {
-      await yt(`projects/${projectId}/channels/${row.id}`, { method: 'DELETE' });
+      if (sessionId) {
+        await yt(`research-sessions/${sessionId}/channels/${row.id}`, { method: 'DELETE' });
+      } else {
+        await yt(`projects/${projectId}/channels/${row.id}`, { method: 'DELETE' });
+      }
       const next = await reloadChannels();
+      setSelected([]);
+      setPicked({});
       await load(1, filters, next);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove the channel');
@@ -404,35 +542,8 @@ function Explorer() {
 
   const savedChannel = async () => {
     setAdding('');
-    const next = await reloadChannels();
-    await fetchFromChannels(next);
-  };
-
-  const generateReport = async () => {
-    if (!selected.length) {
-      setError('Select at least one video to generate a report.');
-      return;
-    }
-    setBusy('report');
-    setError('');
-    setMessage('');
-    try {
-      const report = await yt(`projects/${projectId}/research-reports`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: `Video Analysis Report · ${selected.length} · ${new Date().toISOString().slice(0, 10)}`,
-          report_type: 'performance',
-          videoIds: selected,
-          platform,
-          analysis_mode: analysisMode === 'channels' ? 'channel_wise' : 'specific_video',
-        }),
-      });
-      router.push(`${base}/reports/${report.id}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not generate the report');
-    } finally {
-      setBusy('');
-    }
+    await reloadChannels();
+    setMessage(`Competitor ${copy.entity} added. Click Fetch & Analyze when ready.`);
   };
 
   const channelFor = (video: Record<string, any>) => channels.find((channel) => channel.id === video.channel_id);
@@ -465,11 +576,11 @@ function Explorer() {
 
   const researchTabs = [
     { id: 'videos', label: copy.id === 'youtube' ? 'Videos (Comparison)' : 'Posts (Comparison)' },
-    { id: 'insights', label: `${titleCase(copy.entity)} Insights`, href: `${base}/overview` },
-    { id: 'audience', label: 'Audience', href: `${base}/overview` },
-    { id: 'themes', label: 'Content Themes', href: `${base}/analysis` },
-    { id: 'keywords', label: 'Keywords', href: `${base}/analysis` },
-    { id: 'recommendations', label: 'Recommendations', href: `${base}/channel-compare` },
+    { id: 'insights', label: `${titleCase(copy.entity)} Insights` },
+    { id: 'audience', label: 'Audience' },
+    { id: 'themes', label: 'Content Themes' },
+    { id: 'keywords', label: 'Keywords' },
+    { id: 'recommendations', label: 'Recommendations' },
   ];
 
   return (
@@ -490,7 +601,7 @@ function Explorer() {
           <p className="text-sm text-slate-500">
             <Link href="/projects" className="font-medium text-violet-700 hover:text-violet-900">Projects</Link>
             {' › '}
-            <Link href={projectId ? `/projects/${projectId}` : '/projects'} className="font-medium text-violet-700 hover:text-violet-900">
+            <Link href={projectMeta?.name ? projectPath(projectMeta) : (projectId ? `/projects/${projectId}` : '/projects')} className="font-medium text-violet-700 hover:text-violet-900">
               {projectMeta?.name || 'Project'}
             </Link>
             {' › Research › '}
@@ -508,7 +619,7 @@ function Explorer() {
           <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
             Project: {projectMeta?.name || '—'}{projectMeta?.project_code ? ` (${projectMeta.project_code})` : ''}
           </span>
-          <Link href="/projects" className={partnerBtnSecondary}>
+          <Link href={projectMeta?.name ? projectPath(projectMeta, '/research') : (projectId ? `/projects/${projectId}/research` : '/projects')} className={partnerBtnSecondary}>
             <Icon name="ArrowsRightLeftIcon" size={16} /> Change Platform
           </Link>
         </div>
@@ -536,7 +647,7 @@ function Explorer() {
         {analysisMode === 'channels' ? (
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <div className="min-w-0 flex-1">
-              <p className="mb-2 text-xs font-semibold text-slate-500">Competitor {copy.entityPlural}</p>
+              <p className="mb-2 text-xs font-semibold text-slate-500">Competitor {copy.entityPlural} — Add up to {MAX_PROJECT_COMPETITORS}</p>
               <div className="grid gap-3 sm:grid-cols-3">
                 {competitorSlots.map((row, index) => (
                   <div key={row?.id || `slot-${index}`} className="flex min-h-[3.5rem] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-3 py-2.5">
@@ -563,14 +674,26 @@ function Explorer() {
                   </div>
                 ))}
               </div>
-              {!own && manage ? (
+              {!sessionId && !own && manage ? (
                 <button type="button" className="mt-3 text-sm font-semibold text-violet-700" onClick={() => setAdding('own')}>
                   + Connect your own {copy.entity}
                 </button>
               ) : null}
             </div>
             {canImport ? (
-              <AdminButton variant="primary" loading={fetching} process={false} disabled={!channels.length} onClick={() => fetchFromChannels(channels)}>
+              <AdminButton
+                variant="primary"
+                loading={fetching}
+                process={false}
+                disabled={!competitors.length}
+                onClick={() => {
+                  if (!competitors.length) {
+                    setError(`Add at least one competitor ${copy.entity} before fetching.`);
+                    return;
+                  }
+                  void fetchFromChannels(competitors);
+                }}
+              >
                 <Icon name="MagnifyingGlassIcon" size={16} /> Fetch & Analyze
               </AdminButton>
             ) : null}
@@ -604,13 +727,7 @@ function Explorer() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => {
-                    if (tab.href && tab.id !== 'videos') {
-                      router.push(tab.href);
-                      return;
-                    }
-                    setResearchTab(tab.id);
-                  }}
+                  onClick={() => setResearchTab(tab.id)}
                   className={`rounded-lg px-3 py-2 text-sm font-semibold ${active ? 'border-b-2 border-violet-600 text-violet-700' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   {tab.label}
@@ -618,6 +735,7 @@ function Explorer() {
               );
             })}
           </div>
+          {researchTab === 'videos' ? (
           <div className="flex flex-wrap items-center gap-2">
             {([{ id: 'posts', label: copy.id === 'youtube' ? 'All Videos' : 'All Posts', count: (filterOptions.placement || []).find((item) => item.id === 'organic')?.count || 0 }, { id: 'ads', label: 'Ads', count: (filterOptions.placement || []).find((item) => item.id === 'paid')?.count || 0 }] as const).map((tab) => {
               const active = tab.id === 'ads' ? filters.placement === 'paid' : filters.placement !== 'paid';
@@ -634,6 +752,9 @@ function Explorer() {
             })}
             <span className="text-sm text-slate-500">Selected: {selected.length}</span>
           </div>
+          ) : null}
+          {researchTab === 'videos' ? (
+          <>
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
             <label className="relative min-w-0 flex-1">
               <Icon name="MagnifyingGlassIcon" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -719,8 +840,30 @@ function Explorer() {
             <span className="font-semibold text-slate-800">{filtering ? 'Updating…' : `${total} ${filters.placement === 'paid' ? (total === 1 ? 'ad' : 'ads') : (total === 1 ? copy.content : copy.contentPlural)}`}</span>
             <Chip className="bg-slate-100 text-slate-600">{copy.label}</Chip>
           </div>
+          </>
+          ) : null}
         </div>
 
+        {researchTab !== 'videos' ? (
+          <div className="min-h-0 flex-1 overflow-auto px-4 py-6">
+            {analysisReady && sessionAnalysis ? (
+              <AnalysisComplete
+                analysis={sessionAnalysis}
+                initialTab={RESEARCH_TAB_TO_ANALYSIS[researchTab] || 'overview'}
+                hideChrome
+              />
+            ) : (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-6 py-12 text-center">
+                <p className="text-sm font-semibold text-slate-800">No analysis for this research yet</p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Add competitor {copy.entityPlural}, fetch {copy.contentPlural}, select up to {MAX_ANALYZE_VIDEOS}, then click Analyze Selected.
+                  {' '}{researchTabs.find((tab) => tab.id === researchTab)?.label || 'This section'} shows results for competitors in this research session only.
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full min-w-[920px] text-sm">
             <thead className="sticky top-0 z-10 bg-white">
@@ -734,9 +877,30 @@ function Explorer() {
                         pageIds.forEach((id) => { delete next[id]; });
                         return next;
                       });
+                      setError('');
                     } else {
-                      setSelected((current) => [...new Set([...current, ...pageIds])].slice(0, 12));
-                      setPicked((current) => ({ ...current, ...Object.fromEntries(rows.map((video) => [video.id, video])) }));
+                      setSelected((current) => {
+                        const room = MAX_ANALYZE_VIDEOS - current.length;
+                        if (room <= 0) {
+                          setError(`You can select a maximum of ${MAX_ANALYZE_VIDEOS} videos for analysis.`);
+                          return current;
+                        }
+                        const missing = pageIds.filter((id) => !current.includes(id));
+                        if (missing.length > room) {
+                          setError(`You can select a maximum of ${MAX_ANALYZE_VIDEOS} videos for analysis.`);
+                        } else {
+                          setError('');
+                        }
+                        return [...current, ...missing.slice(0, room)];
+                      });
+                      setPicked((current) => {
+                        const next = { ...current };
+                        for (const video of rows) {
+                          if (Object.keys(next).length >= MAX_ANALYZE_VIDEOS && !next[video.id]) continue;
+                          next[video.id] = video;
+                        }
+                        return next;
+                      });
                     }
                   }} aria-label="Select all on this page" />
                 </th>
@@ -808,15 +972,37 @@ function Explorer() {
           </table>
           {!rows.length ? (
           <div className="px-4 py-12 text-center">
-            <p className="text-sm font-semibold text-slate-800">{fetching ? fetchLoaderMessage(copy) : channels.length ? `No ${copy.contentPlural} match these filters` : `No ${copy.label} ${copy.entityPlural} in this project yet`}</p>
-            <p className="mt-1 text-sm text-slate-500">{fetching ? fetchOverlayNote(copy) : channels.length ? `Fetch from ${copy.label} or reset filters.` : `Connect your ${copy.entity}, add competitors, then fetch ${copy.contentPlural}.`}</p>
+            <p className="text-sm font-semibold text-slate-800">
+              {fetching
+                ? fetchLoaderMessage(copy)
+                : sessionId && !hasFetched
+                  ? 'No videos fetched yet.'
+                  : channels.length
+                    ? `No ${copy.contentPlural} match these filters`
+                    : `No competitor ${copy.entityPlural} selected yet`}
+            </p>
+            <p className="mt-1 text-sm text-slate-500">
+              {fetching
+                ? fetchOverlayNote(copy)
+                : sessionId && !hasFetched
+                  ? `Add competitor ${copy.label} ${copy.entityPlural} and click Fetch & Analyze to load published ${copy.contentPlural}.`
+                  : channels.length
+                    ? `Fetch from ${copy.label} or reset filters.`
+                    : `Add up to ${MAX_PROJECT_COMPETITORS} competitor ${copy.entityPlural}, then fetch ${copy.contentPlural}.`}
+            </p>
             {!channels.length && manage ? (
-              <button type="button" className={`${partnerBtnPrimary} mt-4`} onClick={() => setAdding('own')}>Connect your {copy.entity}</button>
+              <button type="button" className={`${partnerBtnPrimary} mt-4`} onClick={() => setAdding('competitor')}>
+                + Add Channel 1
+              </button>
             ) : null}
             {channels.length && !fetching ? (
               <div className="mt-4 flex justify-center gap-2">
-                {canImport ? <AdminButton variant="primary" process={false} onClick={() => fetchFromChannels(channels)}>{copy.fetchLabel}</AdminButton> : null}
-                <button type="button" className={partnerBtnSecondary} onClick={resetFilters}>Reset filters</button>
+                {canImport ? (
+                  <AdminButton variant="primary" process={false} onClick={() => void fetchFromChannels(competitors.length ? competitors : channels)}>
+                    Fetch & Analyze
+                  </AdminButton>
+                ) : null}
+                {!sessionId ? <button type="button" className={partnerBtnSecondary} onClick={resetFilters}>Reset filters</button> : null}
               </div>
             ) : null}
           </div>
@@ -830,6 +1016,8 @@ function Explorer() {
             <button type="button" className="font-semibold text-secondary hover:text-secondary/80 disabled:opacity-40" disabled={page >= totalPages || Boolean(paging)} onClick={() => { const next = page + 1; setPage(next); setPaging('next'); load(next).catch((err) => setError(err.message)).finally(() => setPaging('')); }}>Next</button>
           </span>
         </div>
+          </>
+          )}
       </section>
 
       {adding ? (
@@ -841,12 +1029,13 @@ function Explorer() {
           competitorCount={competitors.length}
           competitorLimit={MAX_PROJECT_COMPETITORS}
           platform={platform}
+          sessionId={sessionId}
           onSaved={savedChannel}
           onCancel={() => setAdding('')}
         />
       ) : null}
 
-      {selected.length ? (
+      {selected.length && hasFetched ? (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
           <div className="pointer-events-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-100 bg-violet-50/95 px-4 py-3 shadow-lg backdrop-blur">
             <span className="inline-flex items-center gap-2 text-sm font-semibold text-violet-900">
@@ -859,16 +1048,7 @@ function Explorer() {
               <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy) || selected.length < 2} onClick={openCompare}>
                 Compare
               </button>
-              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/analysis`)}>
-                Content Analysis
-              </button>
-              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/analysis`)}>
-                Keyword Analysis
-              </button>
-              <button type="button" className={`${partnerBtnSecondary} !py-1.5 text-xs`} disabled={Boolean(busy)} onClick={() => router.push(`${base}/overview`)}>
-                Audience Analysis
-              </button>
-              <button type="button" className={partnerBtnPrimary} disabled={Boolean(busy)} onClick={openAnalyse}>
+              <button type="button" className={partnerBtnPrimary} disabled={Boolean(busy) || !selected.length} onClick={openAnalyse}>
                 Analyze Selected ({selected.length}) →
               </button>
             </div>
@@ -885,7 +1065,15 @@ function Explorer() {
               </a>
             ) : null}
             <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50" onClick={() => {
-              setSelected((current) => (current.includes(menuVideo.id) ? current : [...current, menuVideo.id].slice(0, 12)));
+              setSelected((current) => {
+                if (current.includes(menuVideo.id)) return current;
+                if (current.length >= MAX_ANALYZE_VIDEOS) {
+                  setError(`You can select a maximum of ${MAX_ANALYZE_VIDEOS} videos for analysis.`);
+                  return current;
+                }
+                setError('');
+                return [...current, menuVideo.id];
+              });
               setPicked((current) => ({ ...current, [menuVideo.id]: menuVideo }));
               setMenu('');
             }}>

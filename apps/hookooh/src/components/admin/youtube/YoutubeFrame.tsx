@@ -180,13 +180,33 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
   const headerRef = useRef<HTMLDivElement>(null);
   const [stickyTop, setStickyTop] = useState(176);
   const [railActions, setRailActions] = useState<ReactNode | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
   const workspace = isWorkspace(pathname);
   const section = sectionOf(pathname);
   const crumbSection = section === 'import' ? 'import' : section === 'compare' ? 'compare' : section === 'channel-compare' ? 'channel-compare' : section;
+  const sessionId = searchParams?.get('session')
+    || (typeof window !== 'undefined' ? window.sessionStorage.getItem('hookooh_research_session') || '' : '');
 
   useEffect(() => {
     if (initialAccess) return;
-    yt('session').then((body) => setAccess(body.permissions || [])).catch((err) => setError(err.message));
+    try {
+      const cached = typeof window !== 'undefined' ? window.sessionStorage.getItem('hookooh_yt_access') : null;
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length) setAccess(parsed);
+      }
+    } catch {
+      /* ignore */
+    }
+    yt('session')
+      .then((body) => {
+        const permissions = body.permissions || [];
+        setAccess(permissions);
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem('hookooh_yt_access', JSON.stringify(permissions));
+        }
+      })
+      .catch((err) => setError(err.message));
   }, [initialAccess]);
 
   useEffect(() => {
@@ -195,7 +215,7 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
       let id = currentProjectId();
       if (!id) {
         try {
-          const listed = await yt('projects?status=active&page=1&pageSize=1');
+          const listed = await yt('projects?status=active&page=1&pageSize=1&lite=1');
           id = listed.rows?.[0]?.id || '';
           if (id) rememberProject(id);
         } catch {
@@ -208,19 +228,30 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
         setProject(null);
         return;
       }
+      const cacheKey = `hookooh_project_meta_${id}`;
       try {
-        const body = await yt(`projects/${id}`);
+        const cached = typeof window !== 'undefined' ? window.sessionStorage.getItem(cacheKey) : null;
+        if (cached) {
+          const parsed = JSON.parse(cached) as typeof project;
+          if (parsed?.name) setProject(parsed);
+        }
+      } catch {
+        /* ignore bad cache */
+      }
+      try {
+        const body = await yt(`projects/${id}?lite=1`);
         if (cancelled) return;
-        const own = (body.channels || []).find((channel: { relationship: string }) => channel.relationship === 'own');
-        setProject({
+        const next = {
           name: body.name || 'Project',
           status: body.status || 'active',
           objective: body.objective || '',
           brand_name: body.brand_name || '',
           industry: body.industry || '',
-          thumbnail: own?.thumbnail_url || '',
+          thumbnail: '',
           platform: body.platform || 'youtube',
-        });
+        };
+        setProject(next);
+        if (typeof window !== 'undefined') window.sessionStorage.setItem(cacheKey, JSON.stringify(next));
       } catch {
         if (!cancelled) setProject(null);
       }
@@ -236,6 +267,39 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
     const next = canonicalizeResearchPath(pathname, project.platform, search);
     if (next) router.replace(next);
   }, [workspace, project?.platform, pathname, searchParams, router]);
+
+  useEffect(() => {
+    if (!workspace || !sessionId) {
+      setSessionReady(false);
+      return;
+    }
+    const cacheKey = `hookooh_session_ready_${sessionId}`;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage.getItem(cacheKey) === '1') {
+        setSessionReady(true);
+      }
+    } catch {
+      /* ignore */
+    }
+    let cancelled = false;
+    yt(`research-sessions/${sessionId}`)
+      .then((body) => {
+        if (cancelled) return;
+        const ready = body?.status === 'analysis_completed'
+          || Number(body?.analysis_count || 0) > 0
+          || Number(body?.report_count || 0) > 0
+          || Boolean(body?.latest_analysis_id);
+        setSessionReady(ready);
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem('hookooh_research_session', sessionId);
+          window.sessionStorage.setItem(cacheKey, ready ? '1' : '0');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSessionReady(false);
+      });
+    return () => { cancelled = true; };
+  }, [workspace, sessionId]);
 
   const activeTab = youtubeWorkspaceTab(crumbSection);
   const nestedLabel = youtubeNestedLabel(section, project?.platform || researchPageBaseFromPath(pathname).replace(/^\//, ''));
@@ -272,9 +336,15 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {railActions || nestedLabel ? railActions : (
-                <Link className={partnerBtnPrimary} href={`${base}/channel-compare`}>
-                  <Icon name="LightBulbIcon" size={16} /> Analyse results
-                </Link>
+                sessionId && !sessionReady ? (
+                  <span className={`${partnerBtnPrimary} cursor-not-allowed opacity-50`} title="Analyze selected videos on Research first">
+                    <Icon name="LightBulbIcon" size={16} /> Analyse results
+                  </span>
+                ) : (
+                  <Link className={partnerBtnPrimary} href={`${base}/channel-compare${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`}>
+                    <Icon name="LightBulbIcon" size={16} /> Analyse results
+                  </Link>
+                )
               )}
               <Link href={nestedBack || '/projects'} className={partnerBtnSecondary}>
                 <Icon name="ArrowLeftIcon" size={16} /> {nestedBack ? 'Back' : 'Back to projects'}
@@ -285,13 +355,35 @@ export default function YoutubeFrame({ children, initialAccess }: { children: Re
             {researchProjectPages(project?.platform || base).map((item, index) => {
               const active = activeTab === item.section && !nestedLabel;
               const parent = activeTab === item.section && nestedLabel;
+              const sessionQuery = sessionId ? `?session=${encodeURIComponent(sessionId)}` : '';
+              const gated = Boolean(sessionId) && item.section !== 'videos' && !sessionReady;
+              const className = `inline-flex shrink-0 items-center gap-1.5 border-b-2 pb-3 text-sm ${
+                gated
+                  ? 'cursor-not-allowed border-transparent text-slate-300'
+                  : active
+                    ? 'border-secondary font-semibold text-secondary'
+                    : parent
+                      ? 'border-secondary/40 font-semibold text-secondary'
+                      : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`;
+              if (gated) {
+                return (
+                  <span
+                    key={item.suffix}
+                    title="Available after you analyze selected videos for this research session"
+                    className={className}
+                    aria-disabled="true"
+                  >
+                    <NavIcon name={item.icon} itemKey={item.section} delay={index * 120} className="h-7 w-7 rounded-lg opacity-50" size={14} />
+                    {item.label}
+                  </span>
+                );
+              }
               return (
                 <Link
                   key={item.suffix}
-                  href={`${base}${item.suffix}`}
-                  className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 pb-3 text-sm ${
-                    active ? 'border-secondary font-semibold text-secondary' : parent ? 'border-secondary/40 font-semibold text-secondary' : 'border-transparent text-slate-500 hover:text-slate-800'
-                  }`}
+                  href={`${base}${item.suffix}${sessionQuery}`}
+                  className={className}
                 >
                   <NavIcon name={item.icon} itemKey={item.section} delay={index * 120} className="h-7 w-7 rounded-lg" size={14} />
                   {item.label}

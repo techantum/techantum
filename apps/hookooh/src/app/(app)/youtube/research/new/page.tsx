@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import PageLoader from '@/components/admin/youtube/PageLoader';
 import { currentProjectId, rememberProject, yt } from '@/components/admin/youtube/YoutubeFrame';
+import { projectPath } from '@/lib/youtube/home-display';
 
 export default function NewResearchPage() {
   const router = useRouter();
@@ -13,15 +14,19 @@ export default function NewResearchPage() {
     let cancelled = false;
     (async () => {
       try {
-        let id = currentProjectId();
-        if (!id) {
-          const listed = await yt('projects?bucket=all&page=1&pageSize=1');
-          id = listed.rows?.[0]?.id || '';
-          if (id) rememberProject(id);
+        let project: { id?: string; name?: string; project_code?: string | null } | null = null;
+        const id = currentProjectId();
+        if (id) {
+          project = await yt(`projects/${encodeURIComponent(id)}?lite=1`).catch(() => ({ id }));
+        } else {
+          const listed = await yt('projects?bucket=all&page=1&pageSize=1&lite=1');
+          project = listed.rows?.[0] || null;
+          if (project?.id) rememberProject(project.id);
         }
         if (cancelled) return;
-        if (id) {
-          router.replace(`/projects/${id}/research`);
+        if (project?.id) {
+          rememberProject(project.id);
+          router.replace(projectPath(project, '/research'));
           return;
         }
         router.replace('/projects?research=1');

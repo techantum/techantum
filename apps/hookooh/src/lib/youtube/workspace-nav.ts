@@ -22,7 +22,8 @@ export const YOUTUBE_TAB_HINT: Record<string, string> = {
   reports: 'Open a saved comparison or download it as a report.',
 };
 
-export const MAX_PROJECT_COMPETITORS = 5;
+export const MAX_PROJECT_COMPETITORS = 3;
+export const MAX_ANALYZE_VIDEOS = 5;
 
 export function youtubeWorkspaceTab(section: string) {
   if (['videos', 'posts', 'import', 'channels'].includes(section)) return 'videos';

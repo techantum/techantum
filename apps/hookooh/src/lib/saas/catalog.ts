@@ -624,6 +624,9 @@ function setupNavGroup(role: PlatformRole, includeCms = false): NavItem {
     children.push({ href: '/cms', label: 'CMS', icon: 'PencilSquareIcon', key: 'cms' });
     children.push({ href: '/branding', label: 'Branding', icon: 'SwatchIcon', key: 'branding' });
   }
+  if (isSuperAdmin(role)) {
+    children.push({ href: '/settings/platforms', label: 'Platform Management', icon: 'Squares2X2Icon', key: 'platforms' });
+  }
   children.push({ href: '/settings', label: 'Settings', icon: 'Cog6ToothIcon', key: 'settings' });
   return {
     href: '/settings',
@@ -639,7 +642,6 @@ function workspaceCoreNav(locked = false, role?: PlatformRole, hrefFor: (path: s
   return [
     { href: hrefFor('/projects'), label: 'Projects', icon: 'FolderIcon', key: 'yt-projects', locked },
     researchNavGroup(locked, hrefFor),
-    { href: hrefFor('/youtube/quick-analysis'), label: 'Analytics', icon: 'ChartBarIcon', key: 'yt-analytics', locked },
   ];
 }
 
@@ -787,7 +789,6 @@ export function navigationFor(role: PlatformRole, access: Access, catalog: Catal
       '/research/reports',
       FEATURE_YOUTUBE,
       'research',
-      'yt-analytics',
     ]);
     const apps = access.features.length ? access.features : catalog;
     for (const feature of apps) {

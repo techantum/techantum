@@ -63,6 +63,24 @@ import {
 } from '@/lib/research/facebook-oauth';
 import { bindFacebookChannelIdentity, facebookOwnerKey, facebookPageMatches, saveFacebookPageTokens } from '@/lib/research/facebook-tokens';
 import {
+  createCatalogPlatform,
+  deleteCatalogPlatform,
+  listCatalogPlatforms,
+  updateCatalogPlatform,
+} from '@/lib/research/platform-catalog';
+import { PREDEFINED_PLATFORMS } from '@/lib/research/platform-definitions';
+import {
+  addSessionChannel,
+  createResearchSession,
+  getResearchSession,
+  importSession,
+  listResearchSessions,
+  listSessionChannels,
+  listSessionVideos,
+  removeSessionChannel,
+  updateResearchSession,
+} from '@/lib/youtube/research-sessions';
+import {
   archiveTopic,
   compareChannels,
   dashboard,
@@ -170,8 +188,13 @@ async function gate(permission: YoutubePermission) {
   return auth;
 }
 
-async function enterPartnerScope<T>(run: () => Promise<T>) {
-  await applySavedMetaCredentials();
+function pathNeedsMeta(path: string[]) {
+  const joined = path.join('/');
+  return /facebook|instagram|meta|ads/.test(joined);
+}
+
+async function enterPartnerScope<T>(run: () => Promise<T>, path: string[] = []) {
+  if (pathNeedsMeta(path)) await applySavedMetaCredentials();
   if (currentYoutubePartnerId() || currentSaasAccountId()) return run();
   try {
     const actor = await resolveYoutubeActor();
@@ -191,12 +214,13 @@ async function readBody(request: Request) {
 }
 
 export async function GET(request: Request, context: { params: Promise<{ path?: string[] }> }) {
-  return enterPartnerScope(() => handleGet(request, context));
+  const path = (await context.params).path || [];
+  return enterPartnerScope(() => handleGet(request, context, path), path);
 }
 
-async function handleGet(request: Request, context: { params: Promise<{ path?: string[] }> }) {
+async function handleGet(request: Request, context: { params: Promise<{ path?: string[] }> }, preloadedPath?: string[]) {
   try {
-    const path = (await context.params).path || [];
+    const path = preloadedPath || (await context.params).path || [];
     const url = new URL(request.url);
     await protectPartnerScope('GET', path);
     if (path[0] === 'meta' && path[1] === 'facebook' && path[2] === 'start') {
@@ -375,7 +399,9 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
     if (path[0] === 'projects' && path[1] && path[2] === 'ai-analyses') {
       const auth = await gate('youtube_research.analytics.view');
       if ('error' in auth && auth.error) return auth.error;
-      return NextResponse.json(await listAiAnalyses(path[1]));
+      return NextResponse.json(await listAiAnalyses(path[1], {
+        sessionId: url.searchParams.get('session') || url.searchParams.get('sessionId') || undefined,
+      }));
     }
     if (path[0] === 'projects' && path[1] && path[2] === 'research-reports' && path[3] && path[4] === 'export') {
       const auth = await gate('youtube_research.reports.export');
@@ -391,7 +417,41 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
     if (path[0] === 'projects' && path[1] && path[2] === 'research-reports') {
       const auth = await gate('youtube_research.view');
       if ('error' in auth && auth.error) return auth.error;
-      return NextResponse.json({ rows: await listResearchReports(path[1]) });
+      return NextResponse.json({
+        rows: await listResearchReports(path[1], {
+          sessionId: url.searchParams.get('session') || url.searchParams.get('sessionId') || undefined,
+        }),
+      });
+    }
+    if (path[0] === 'projects' && path[1] && path[2] === 'research-sessions' && !path[3]) {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json({ rows: await listResearchSessions(path[1]) });
+    }
+    if (path[0] === 'research-sessions' && path[1] && path[2] === 'channels') {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await listSessionChannels(path[1], auth.user.id));
+    }
+    if (path[0] === 'research-sessions' && path[1] && path[2] === 'videos') {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await listSessionVideos(path[1], {
+        q: url.searchParams.get('q') || '',
+        channelIds: (url.searchParams.get('channelIds') || '').split(',').map((item) => item.trim()).filter(Boolean),
+        page: Number(url.searchParams.get('page') || 1),
+        pageSize: Number(url.searchParams.get('pageSize') || 20),
+        sort: url.searchParams.get('sort') || 'published_at',
+        from: url.searchParams.get('from') || '',
+        to: url.searchParams.get('to') || '',
+        content: url.searchParams.get('content') || '',
+        placement: url.searchParams.get('placement') || '',
+      }));
+    }
+    if (path[0] === 'research-sessions' && path[1] && !path[2]) {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await getResearchSession(path[1]));
     }
     if (path[0] === 'research-reports') {
       const auth = await gate('youtube_research.view');
@@ -403,13 +463,16 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
           platform: url.searchParams.get('platform') || '',
           reportType: url.searchParams.get('reportType') || '',
           days: Number(url.searchParams.get('days') || 0) || undefined,
+          sessionId: url.searchParams.get('session') || url.searchParams.get('sessionId') || undefined,
         }),
       });
     }
     if (path[0] === 'projects' && path[1]) {
       const auth = await gate('youtube_research.view');
       if ('error' in auth && auth.error) return auth.error;
-      return NextResponse.json(await getProject(path[1]));
+      return NextResponse.json(await getProject(path[1], {
+        lite: url.searchParams.get('lite') === '1' || url.searchParams.get('lite') === 'true',
+      }));
     }
     if (path[0] === 'projects') {
       const auth = await gate('youtube_research.view');
@@ -419,6 +482,7 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
         q: url.searchParams.get('q') || '',
         status: url.searchParams.get('status') || (bucket ? '' : 'active'),
         bucket,
+        lite: url.searchParams.get('lite') === '1' || url.searchParams.get('lite') === 'true',
         industry: url.searchParams.get('industry') || '',
         platform: url.searchParams.get('platform') || '',
         sort: url.searchParams.get('sort') || 'updated_desc',
@@ -513,6 +577,35 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
       if ('error' in auth && auth.error) return auth.error;
       return NextResponse.json({ rows: await listYoutubeTraining() });
     }
+    if (path[0] === 'platforms' && path[1] === 'catalog') {
+      const auth = await gate('youtube_research.settings.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      const configured = await listCatalogPlatforms();
+      const configuredCodes = new Set(configured.map((row) => row.code));
+      return NextResponse.json({
+        rows: PREDEFINED_PLATFORMS.map((row) => ({
+          ...row,
+          configured: configuredCodes.has(row.code),
+        })),
+      });
+    }
+    if (path[0] === 'platforms') {
+      const auth = await gate('youtube_research.view');
+      if ('error' in auth && auth.error) return auth.error;
+      const url = new URL(request.url);
+      const manage = auth.permissions.includes('youtube_research.settings.manage');
+      const enabledOnly = url.searchParams.get('enabled') === '1' || url.searchParams.get('enabledOnly') === '1';
+      const selectableOnly = url.searchParams.get('selectable') === '1' || url.searchParams.get('selectableOnly') === '1';
+      if (!manage && !enabledOnly && !selectableOnly) {
+        return NextResponse.json({ rows: await listCatalogPlatforms({ enabledOnly: true }) });
+      }
+      return NextResponse.json({
+        rows: await listCatalogPlatforms({
+          enabledOnly: manage ? enabledOnly : true,
+          selectableOnly,
+        }),
+      });
+    }
     if (path[0] === 'settings') {
       const auth = await gate('youtube_research.view');
       if ('error' in auth && auth.error) return auth.error;
@@ -530,12 +623,13 @@ async function handleGet(request: Request, context: { params: Promise<{ path?: s
 }
 
 export async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }) {
-  return enterPartnerScope(() => handlePost(request, context));
+  const path = (await context.params).path || [];
+  return enterPartnerScope(() => handlePost(request, context, path), path);
 }
 
-async function handlePost(request: Request, context: { params: Promise<{ path?: string[] }> }) {
+async function handlePost(request: Request, context: { params: Promise<{ path?: string[] }> }, preloadedPath?: string[]) {
   try {
-    const path = (await context.params).path || [];
+    const path = preloadedPath || (await context.params).path || [];
     const body = await readBody(request);
     await protectPartnerScope('POST', path, body);
     if (path[0] === 'ai-training' && (request.headers.get('content-type') || '').includes('multipart/form-data')) {
@@ -551,7 +645,7 @@ async function handlePost(request: Request, context: { params: Promise<{ path?: 
     if (path[0] === 'projects' && path[1] && path[2] === 'channels') {
       const auth = await gate('youtube_research.channels.manage');
       if ('error' in auth && auth.error) return auth.error;
-      return NextResponse.json(await addProjectChannel(path[1], String(body.input || ''), body.relationship, auth.user.id, body.page));
+      return NextResponse.json(await addProjectChannel(path[1], String(body.input || ''), body.relationship, auth.user.id, body.page, body.platform));
     }
     if (path[0] === 'projects' && path[1] && path[2] === 'analysis' && path[3] === 'summarize') {
       const auth = await gate('youtube_research.analytics.view');
@@ -607,6 +701,26 @@ async function handlePost(request: Request, context: { params: Promise<{ path?: 
       const auth = await gate('youtube_research.research.edit');
       if ('error' in auth && auth.error) return auth.error;
       return NextResponse.json(await saveProjectTopic(path[1], body, auth.user.id));
+    }
+    if (path[0] === 'platforms') {
+      const auth = await gate('youtube_research.settings.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await createCatalogPlatform(body));
+    }
+    if (path[0] === 'projects' && path[1] && path[2] === 'research-sessions') {
+      const auth = await gate('youtube_research.channels.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await createResearchSession(path[1], body, auth.user.id));
+    }
+    if (path[0] === 'research-sessions' && path[1] && path[2] === 'channels') {
+      const auth = await gate('youtube_research.channels.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await addSessionChannel(path[1], String(body.input || ''), auth.user.id, body.page, body.platform));
+    }
+    if (path[0] === 'research-sessions' && path[1] && path[2] === 'import') {
+      const auth = await gate('youtube_research.videos.import');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await importSession(path[1], body, auth.user.id));
     }
     if (path[0] === 'projects') {
       const auth = await gate('youtube_research.channels.manage');
@@ -692,12 +806,13 @@ async function handlePost(request: Request, context: { params: Promise<{ path?: 
 }
 
 export async function PATCH(request: Request, context: { params: Promise<{ path?: string[] }> }) {
-  return enterPartnerScope(() => handlePatch(request, context));
+  const path = (await context.params).path || [];
+  return enterPartnerScope(() => handlePatch(request, context, path), path);
 }
 
-async function handlePatch(request: Request, context: { params: Promise<{ path?: string[] }> }) {
+async function handlePatch(request: Request, context: { params: Promise<{ path?: string[] }> }, preloadedPath?: string[]) {
   try {
-    const path = (await context.params).path || [];
+    const path = preloadedPath || (await context.params).path || [];
     const body = await readBody(request);
     await protectPartnerScope('PATCH', path, body);
     if (path[0] === 'projects' && path[1] && path[2] === 'ai-actions' && path[3]) {
@@ -731,6 +846,16 @@ async function handlePatch(request: Request, context: { params: Promise<{ path?:
       if ('error' in auth && auth.error) return auth.error;
       return NextResponse.json(await saveTopic(body, auth.user.id, path[1]));
     }
+    if (path[0] === 'platforms' && path[1]) {
+      const auth = await gate('youtube_research.settings.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await updateCatalogPlatform(path[1], body));
+    }
+    if (path[0] === 'research-sessions' && path[1] && !path[2]) {
+      const auth = await gate('youtube_research.channels.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await updateResearchSession(path[1], body));
+    }
     if (path[0] === 'settings') {
       const auth = await gate('youtube_research.settings.manage');
       if ('error' in auth && auth.error) return auth.error;
@@ -748,13 +873,24 @@ async function handlePatch(request: Request, context: { params: Promise<{ path?:
 }
 
 export async function DELETE(_request: Request, context: { params: Promise<{ path?: string[] }> }) {
-  return enterPartnerScope(() => handleDelete(context));
+  const path = (await context.params).path || [];
+  return enterPartnerScope(() => handleDelete(context, path), path);
 }
 
-async function handleDelete(context: { params: Promise<{ path?: string[] }> }) {
+async function handleDelete(context: { params: Promise<{ path?: string[] }> }, preloadedPath?: string[]) {
   try {
-    const path = (await context.params).path || [];
+    const path = preloadedPath || (await context.params).path || [];
     await protectPartnerScope('DELETE', path);
+    if (path[0] === 'platforms' && path[1]) {
+      const auth = await gate('youtube_research.settings.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await deleteCatalogPlatform(path[1]));
+    }
+    if (path[0] === 'research-sessions' && path[1] && path[2] === 'channels' && path[3]) {
+      const auth = await gate('youtube_research.channels.manage');
+      if ('error' in auth && auth.error) return auth.error;
+      return NextResponse.json(await removeSessionChannel(path[1], path[3]));
+    }
     if (path[0] === 'ai-training' && path[1]) {
       const auth = await gate('youtube_research.hookooh.knowledge');
       if ('error' in auth && auth.error) return auth.error;

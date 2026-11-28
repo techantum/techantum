@@ -377,8 +377,8 @@ function orderSql(lens: AnalysisLens) {
 }
 
 async function requireProject(id: string) {
-  await assertYoutubeProject(id);
-  const { rows } = await q(undefined, `SELECT id, name FROM youtube_research_projects WHERE id=$1`, [id]);
+  const resolvedId = await assertYoutubeProject(id);
+  const { rows } = await q(undefined, `SELECT id, name FROM youtube_research_projects WHERE id=$1`, [resolvedId]);
   if (!rows[0]) throw new FinanceNotFoundError('Research project not found');
   return rows[0];
 }
@@ -395,7 +395,8 @@ async function loadRanked(projectId: string, lens: AnalysisLens, limit: number, 
 }
 
 export async function projectAnalysis(projectId: string, lensRaw: unknown, limitRaw?: unknown, filterRaw?: Record<string, unknown>) {
-  await requireProject(projectId);
+  const project = await requireProject(projectId);
+  projectId = String(project.id);
   const lens = parseAnalysisLens(lensRaw);
   const limit = Math.min(50, Math.max(5, Number(limitRaw) || 12));
   const filter = readFilter(filterRaw);

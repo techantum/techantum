@@ -56,23 +56,52 @@ async function audit(userId: string, action: string, entityId: string | null, me
   await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,$2,'youtube_project',$3,$4::jsonb)`, [userId, action, entityId, JSON.stringify(metadata)]);
 }
 
-const loadProject = cache(async (id: string, partnerKey: string, saasKey: string) => {
-  const { rows } = await q(undefined, `SELECT * FROM youtube_research_projects WHERE id=$1`, [id]);
+const loadProject = cache(async (idOrSlug: string, partnerKey: string, saasKey: string) => {
+  const key = String(idOrSlug || '').trim();
+  if (!key) throw new FinanceNotFoundError('Research project not found');
   const partnerId = partnerKey || null;
   const saasId = saasKey || null;
+  const values: unknown[] = [key];
+  const where = [`(
+    id::text = $1
+    OR lower(COALESCE(project_code, '')) = lower($1)
+    OR lower(regexp_replace(regexp_replace(COALESCE(name, ''), '[^a-zA-Z0-9]+', '-', 'g'), '(^-+|-+$)', '', 'g')) = lower($1)
+  )`];
+  if (saasId) {
+    values.push(saasId);
+    where.push(`saas_account_id=$${values.length}`);
+  } else if (partnerId) {
+    values.push(partnerId);
+    where.push(`partner_id=$${values.length}`);
+    where.push('saas_account_id IS NULL');
+  } else {
+    where.push('partner_id IS NULL AND saas_account_id IS NULL');
+  }
+  const { rows } = await q(
+    undefined,
+    `SELECT * FROM youtube_research_projects
+     WHERE ${where.join(' AND ')}
+     ORDER BY CASE WHEN id::text = $1 THEN 0 ELSE 1 END, updated_at DESC NULLS LAST
+     LIMIT 1`,
+    values,
+  );
   if (!rows[0]) throw new FinanceNotFoundError('Research project not found');
-  if (saasId && rows[0].saas_account_id !== saasId) throw new FinanceNotFoundError('Research project not found');
-  if (partnerId && rows[0].partner_id !== partnerId) throw new FinanceNotFoundError('Research project not found');
   return rows[0];
 });
 
-function requireProject(id: string) {
+export function requireProject(id: string) {
   return loadProject(id, currentYoutubePartnerId() || '', currentSaasAccountId() || '');
 }
 
 const PROJECT_LIST_FROM = `FROM youtube_research_projects p
-     LEFT JOIN youtube_project_channels opc ON opc.project_id=p.id AND opc.relationship='own'
-     LEFT JOIN youtube_channels own ON own.id=opc.channel_id`;
+     LEFT JOIN LATERAL (
+       SELECT c.channel_name, c.channel_handle, c.thumbnail_url, c.youtube_channel_id, c.last_refreshed_at
+       FROM youtube_project_channels pc
+       JOIN youtube_channels c ON c.id = pc.channel_id
+       WHERE pc.project_id = p.id AND pc.relationship = 'own'
+       ORDER BY pc.created_at ASC
+       LIMIT 1
+     ) own ON TRUE`;
 
 const PROJECT_LIST_SELECT = `SELECT p.*,
        own.channel_name AS own_channel_name, own.channel_handle AS own_channel_handle, own.thumbnail_url AS own_thumbnail_url,
@@ -88,9 +117,15 @@ const PROJECT_LIST_SELECT = `SELECT p.*,
             LIMIT 3
           ) x
        ) AS competitor_avatars,
-       (SELECT COUNT(*) FROM youtube_videos v JOIN youtube_project_channels pc ON pc.channel_id=v.channel_id WHERE pc.project_id=p.id) AS video_count,
-       (SELECT COUNT(*) FROM youtube_ai_analyses a WHERE a.project_id=p.id AND a.status='ready') AS analysis_count,
-       (SELECT COUNT(*) FROM youtube_research_reports r WHERE r.project_id=p.id AND r.status <> 'archived') AS report_count
+       0 AS video_count,
+       0 AS analysis_count,
+       0 AS report_count
+     ${PROJECT_LIST_FROM}`;
+
+const PROJECT_LIST_SELECT_LITE = `SELECT p.id, p.name, p.project_code, p.platform, p.status, p.updated_at, p.created_at,
+       own.channel_name AS own_channel_name, own.channel_handle AS own_channel_handle, own.thumbnail_url AS own_thumbnail_url,
+       own.youtube_channel_id AS own_youtube_channel_id, own.last_refreshed_at AS own_refreshed_at,
+       0 AS competitor_count, '[]'::json AS competitor_avatars, 0 AS video_count, 0 AS analysis_count, 0 AS report_count
      ${PROJECT_LIST_FROM}`;
 
 async function nextProjectCode(saasId: string | null, partnerId: string | null) {
@@ -119,9 +154,11 @@ export async function listProjects(params: {
   page?: number;
   pageSize?: number;
   sort?: string;
+  lite?: boolean;
 }) {
   const page = Math.max(1, Number(params.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(params.pageSize) || 20));
+  const lite = Boolean(params.lite);
   const values: unknown[] = [];
   const where = ['1=1'];
   const countWhere = ['1=1'];
@@ -180,16 +217,39 @@ export async function listProjects(params: {
             ? 'p.created_at DESC NULLS LAST'
             : 'p.updated_at DESC';
 
-  const [listed, count, buckets, industries] = await Promise.all([
-    q(undefined, `${PROJECT_LIST_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, values),
-    q<{ count: string }>(undefined, `SELECT COUNT(*)::text AS count ${PROJECT_LIST_FROM} WHERE ${where.join(' AND ')}`, values),
+  const selectSql = lite ? PROJECT_LIST_SELECT_LITE : PROJECT_LIST_SELECT;
+  const listed = await q(
+    undefined,
+    `${selectSql} WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+    values,
+  );
+  if (lite) {
+    return {
+      rows: listed.rows.map((row) => {
+        const fresh = isFresh(row.own_refreshed_at);
+        return presentListedProject({
+          ...row,
+          own_channel_name: fresh ? row.own_channel_name : null,
+          own_channel_handle: fresh ? row.own_channel_handle : null,
+          own_thumbnail_url: fresh ? row.own_thumbnail_url : null,
+        });
+      }),
+      total: listed.rows.length,
+      counts: { all: listed.rows.length, todo: 0, active: 0, completed: 0 },
+      industries: [] as string[],
+      page,
+      pageSize,
+    };
+  }
+  const [count, buckets, industries] = await Promise.all([
+    q<{ count: string }>(undefined, `SELECT COUNT(*)::text AS count FROM youtube_research_projects p WHERE ${where.join(' AND ')}`, values),
     q<{ total_all: string; todo: string; live: string; completed: string }>(
       undefined,
       `SELECT COUNT(*)::text AS total_all,
               COUNT(*) FILTER (WHERE p.status='todo')::text AS todo,
               COUNT(*) FILTER (WHERE p.status='active')::text AS live,
               COUNT(*) FILTER (WHERE p.status='completed')::text AS completed
-       ${PROJECT_LIST_FROM}
+       FROM youtube_research_projects p
        WHERE ${countWhere.join(' AND ')}`,
       values,
     ),
@@ -232,42 +292,128 @@ export async function listProjects(params: {
   };
 }
 
-export async function getProject(id: string) {
+export async function getProject(id: string, opts?: { lite?: boolean }) {
   const project = await requireProject(id);
-  const channels = await listProjectChannels(id);
+  const projectId = String(project.id);
+  if (opts?.lite) {
+    return {
+      id: project.id,
+      name: project.name,
+      project_code: project.project_code,
+      platform: project.platform,
+      status: project.status,
+      objective: project.objective,
+      brand_name: project.brand_name,
+      industry: project.industry,
+      channels: [] as unknown[],
+    };
+  }
+  const channels = await listProjectChannels(projectId);
   return { ...project, channels };
+}
+
+type CreateAccountInput = {
+  input: string;
+  platform: ReturnType<typeof asPlatform>;
+  page?: unknown;
+  relationship: 'own' | 'competitor';
+};
+
+function parseCreateAccounts(raw: unknown): CreateAccountInput[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const accounts: CreateAccountInput[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const platform = asPlatform(row.platform);
+    const page = row.page && typeof row.page === 'object' ? row.page : undefined;
+    const input = String(row.input || pageInputFallback(page) || '').trim();
+    if (!input) continue;
+    const relationship = String(row.relationship || 'own') === 'competitor' ? 'competitor' : 'own';
+    const key = `${platform}:${input.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    accounts.push({ input, platform, page, relationship });
+  }
+  return accounts;
+}
+
+function pageInputFallback(page: unknown) {
+  if (!page || typeof page !== 'object') return '';
+  const hit = page as Record<string, unknown>;
+  return String(hit.channelUrl || hit.channelHandle || hit.youtubeChannelId || '').trim();
 }
 
 export async function createProject(body: Record<string, unknown>, userId: string) {
   const name = clean(body.name, 120);
   if (!name || name.length < 2) throw new FinanceValidationError('Project name is required.');
+  const industry = clean(body.industry, 120);
+  const accounts = parseCreateAccounts(body.accounts);
+  const requireAccounts = Object.prototype.hasOwnProperty.call(body, 'accounts');
+  if (requireAccounts) {
+    if (!industry) throw new FinanceValidationError('Select an industry.');
+    if (!accounts.length) throw new FinanceValidationError('Add at least one of your social media accounts.');
+    if (!accounts.some((row) => row.relationship === 'own')) {
+      throw new FinanceValidationError('Add at least one of your social media accounts.');
+    }
+  }
+  const primaryPlatform = asPlatform(accounts.find((row) => row.relationship === 'own')?.platform || body.platform);
   const saasId = currentSaasAccountId();
   const partnerId = currentYoutubePartnerId();
   const projectCode = await nextProjectCode(saasId, partnerId);
-  const { rows } = await q(
-    undefined,
-    `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform, project_code)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-    [
-      name,
-      clean(body.brand_name ?? body.brandName, 120),
-      clean(body.objective, 2000),
-      clean(body.industry, 120),
-      clean(body.description, 5000),
-      statusOf(body.status ?? 'todo'),
-      userId,
-      partnerId,
-      saasId,
-      asPlatform(body.platform),
-      projectCode,
-    ]
-  );
-  await audit(userId, 'YouTube Project Created', rows[0].id, { name, project_code: projectCode });
-  return rows[0];
+
+  const prepared: { channelId: string; relationship: 'own' | 'competitor'; platform: ReturnType<typeof asPlatform> }[] = [];
+  const linkedIds = new Set<string>();
+  for (const account of accounts) {
+    const channelId = await ensureChannel(account.input, userId, account.platform, account.page);
+    if (linkedIds.has(channelId)) continue;
+    linkedIds.add(channelId);
+    prepared.push({ channelId, relationship: account.relationship, platform: account.platform });
+  }
+
+  const project = await withFinanceTx(async (client) => {
+    const { rows } = await q(
+      client,
+      `INSERT INTO youtube_research_projects (name, brand_name, objective, industry, description, status, created_by, partner_id, saas_account_id, platform, project_code)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [
+        name,
+        clean(body.brand_name ?? body.brandName, 120),
+        clean(body.objective, 2000),
+        industry,
+        clean(body.description, 5000),
+        statusOf(body.status ?? 'todo'),
+        userId,
+        partnerId,
+        saasId,
+        primaryPlatform,
+        projectCode,
+      ]
+    );
+    for (const link of prepared) {
+      await q(
+        client,
+        `INSERT INTO youtube_project_channels (project_id, channel_id, relationship) VALUES ($1,$2,$3)
+         ON CONFLICT (project_id, channel_id) DO NOTHING`,
+        [rows[0].id, link.channelId, link.relationship]
+      );
+    }
+    return rows[0];
+  });
+
+  await audit(userId, 'YouTube Project Created', project.id, {
+    name,
+    project_code: projectCode,
+    accounts: prepared.length,
+    platforms: [...new Set(prepared.map((row) => row.platform))],
+  });
+  return project;
 }
 
 export async function updateProject(id: string, body: Record<string, unknown>, userId: string) {
   const project = await requireProject(id);
+  const projectId = String(project.id);
   const name = clean(body.name !== undefined ? body.name : project.name, 120);
   if (!name || name.length < 2) throw new FinanceValidationError('Project name is required.');
   const brand = body.brand_name !== undefined || body.brandName !== undefined ? clean(body.brand_name ?? body.brandName, 120) : project.brand_name;
@@ -279,14 +425,15 @@ export async function updateProject(id: string, body: Record<string, unknown>, u
   const { rows } = await q(
     undefined,
     `UPDATE youtube_research_projects SET name=$2, brand_name=$3, objective=$4, industry=$5, description=$6, status=$7, platform=$8 WHERE id=$1 RETURNING *`,
-    [id, name, brand, objective, industry, description, status, platform]
+    [projectId, name, brand, objective, industry, description, status, platform]
   );
-  await audit(userId, 'YouTube Project Updated', id, { name, platform });
+  await audit(userId, 'YouTube Project Updated', projectId, { name, platform });
   return rows[0];
 }
 
 export async function duplicateProject(id: string, userId: string) {
   const project = await requireProject(id);
+  const projectId = String(project.id);
   const name = `${String(project.name || 'Project').slice(0, 110)} copy`;
   const saasId = project.saas_account_id || currentSaasAccountId();
   const partnerId = project.partner_id || currentYoutubePartnerId();
@@ -301,22 +448,24 @@ export async function duplicateProject(id: string, userId: string) {
     undefined,
     `INSERT INTO youtube_project_channels (project_id, channel_id, relationship)
      SELECT $2, channel_id, relationship FROM youtube_project_channels WHERE project_id=$1`,
-    [id, created.rows[0].id]
+    [projectId, created.rows[0].id]
   );
-  await audit(userId, 'YouTube Project Created', created.rows[0].id, { name, duplicatedFrom: id });
+  await audit(userId, 'YouTube Project Created', created.rows[0].id, { name, duplicatedFrom: projectId });
   return created.rows[0];
 }
 
 export async function archiveProject(id: string, userId: string) {
   const project = await requireProject(id);
+  const projectId = String(project.id);
   if (project.legacy) throw new FinanceValidationError('The original research project stays available so earlier notes are not hidden.');
-  await q(undefined, `UPDATE youtube_research_projects SET status='completed' WHERE id=$1`, [id]);
-  await audit(userId, 'YouTube Project Completed', id, {});
+  await q(undefined, `UPDATE youtube_research_projects SET status='completed' WHERE id=$1`, [projectId]);
+  await audit(userId, 'YouTube Project Completed', projectId, {});
   return { ok: true };
 }
 
 export async function listProjectChannels(projectId: string, userId?: string | null) {
-  await requireProject(projectId);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
   const connected = await connectedFacebookPageIds(userId).catch(() => new Set<string>());
   const { rows } = await q(
     undefined,
@@ -326,7 +475,7 @@ export async function listProjectChannels(projectId: string, userId?: string | n
      JOIN youtube_channels c ON c.id=pc.channel_id
      WHERE pc.project_id=$1
      ORDER BY CASE WHEN pc.relationship='own' THEN 0 ELSE 1 END, c.channel_name NULLS LAST`,
-    [projectId]
+    [id]
   );
   return rows.map((row) => {
     const handle = String(row.channel_handle || '').replace(/^@/, '');
@@ -341,47 +490,50 @@ export async function listProjectChannels(projectId: string, userId?: string | n
   });
 }
 
-export async function addProjectChannel(projectId: string, input: string, relationship: unknown, userId: string, page?: unknown) {
+export async function addProjectChannel(
+  projectId: string,
+  input: string,
+  relationship: unknown,
+  userId: string,
+  page?: unknown,
+  platformOverride?: unknown,
+) {
   const project = await requireProject(projectId);
+  const id = String(project.id);
   if (project.status === 'completed') throw new FinanceValidationError('Mark this project In Progress before adding channels.');
   const kind = String(relationship || 'competitor');
   if (!['own', 'competitor'].includes(kind)) throw new FinanceValidationError('Choose own or competitor.');
-  const channelId = await ensureChannel(input, userId, project.platform, page);
-  const existing = await q(undefined, `SELECT relationship FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2`, [projectId, channelId]);
+  const platform = asPlatform(platformOverride || (page as { platform?: string } | undefined)?.platform || project.platform);
+  const channelId = await ensureChannel(input, userId, platform, page);
+  const existing = await q(undefined, `SELECT relationship FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2`, [id, channelId]);
   if (existing.rows[0]) throw new FinanceConflictError('This channel is already in the project.');
   if (kind === 'competitor') {
-    const counted = await q<{ count: string }>(undefined, `SELECT COUNT(*)::text AS count FROM youtube_project_channels WHERE project_id=$1 AND relationship='competitor'`, [projectId]);
+    const counted = await q<{ count: string }>(undefined, `SELECT COUNT(*)::text AS count FROM youtube_project_channels WHERE project_id=$1 AND relationship='competitor'`, [id]);
     if (Number(counted.rows[0]?.count || 0) >= MAX_PROJECT_COMPETITORS) {
       throw new FinanceValidationError(`This project already has ${MAX_PROJECT_COMPETITORS} competitors.`);
     }
   }
-  await withFinanceTx(async (client) => {
-    if (kind === 'own') {
-      await q(client, `UPDATE youtube_project_channels SET relationship='competitor' WHERE project_id=$1 AND relationship='own'`, [projectId]);
-    }
-    await q(client, `INSERT INTO youtube_project_channels (project_id, channel_id, relationship) VALUES ($1,$2,$3)`, [projectId, channelId, kind]);
-  });
-  await audit(userId, 'YouTube Project Channel Added', projectId, { channelId, relationship: kind });
-  return { channel_id: channelId, relationship: kind };
+  await q(undefined, `INSERT INTO youtube_project_channels (project_id, channel_id, relationship) VALUES ($1,$2,$3)`, [id, channelId, kind]);
+  await audit(userId, 'YouTube Project Channel Added', id, { channelId, relationship: kind, platform });
+  return { channel_id: channelId, relationship: kind, platform };
 }
 
 export async function removeProjectChannel(projectId: string, channelId: string, userId: string) {
-  await requireProject(projectId);
-  const { rows } = await q(undefined, `DELETE FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2 RETURNING channel_id`, [projectId, channelId]);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const { rows } = await q(undefined, `DELETE FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2 RETURNING channel_id`, [id, channelId]);
   if (!rows[0]) throw new FinanceNotFoundError('That channel is not in this project.');
-  await audit(userId, 'YouTube Project Channel Removed', projectId, { channelId });
+  await audit(userId, 'YouTube Project Channel Removed', id, { channelId });
   return { ok: true };
 }
 
 export async function setPrimaryChannel(projectId: string, channelId: string, userId: string) {
-  await requireProject(projectId);
-  const link = await q(undefined, `SELECT channel_id FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2`, [projectId, channelId]);
-  if (!link.rows[0]) throw new FinanceNotFoundError('Add the channel to this project before making it the own channel.');
-  await withFinanceTx(async (client) => {
-    await q(client, `UPDATE youtube_project_channels SET relationship='competitor' WHERE project_id=$1 AND relationship='own' AND channel_id<>$2`, [projectId, channelId]);
-    await q(client, `UPDATE youtube_project_channels SET relationship='own' WHERE project_id=$1 AND channel_id=$2`, [projectId, channelId]);
-  });
-  await audit(userId, 'YouTube Primary Channel Changed', projectId, { channelId });
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const link = await q(undefined, `SELECT channel_id FROM youtube_project_channels WHERE project_id=$1 AND channel_id=$2`, [id, channelId]);
+  if (!link.rows[0]) throw new FinanceNotFoundError('Add the channel to this project before making it an own account.');
+  await q(undefined, `UPDATE youtube_project_channels SET relationship='own' WHERE project_id=$1 AND channel_id=$2`, [id, channelId]);
+  await audit(userId, 'YouTube Primary Channel Changed', id, { channelId });
   return { ok: true };
 }
 
@@ -584,7 +736,8 @@ async function videoLibrarySummary(filter: { values: unknown[]; where: string })
 }
 
 export async function listProjectVideos(params: VideoQuery & { includeTotal?: boolean }) {
-  await requireProject(params.projectId);
+  const project = await requireProject(params.projectId);
+  params = { ...params, projectId: String(project.id) };
   const page = Math.max(1, Number(params.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(params.pageSize) || 20));
   const filter = videoWhere(params);
@@ -605,17 +758,20 @@ export async function listProjectVideos(params: VideoQuery & { includeTotal?: bo
 }
 
 export async function getProjectVideo(projectId: string, videoId: string) {
-  await requireProject(projectId);
-  const { rows } = await q(undefined, `${PROJECT_VIDEO_SELECT} WHERE v.id=$2`, [projectId, videoId]);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const { rows } = await q(undefined, `${PROJECT_VIDEO_SELECT} WHERE v.id=$2`, [id, videoId]);
   if (!rows[0]) throw new FinanceNotFoundError('Video not found in this project');
   return shapeVideo(rows[0]);
 }
 
 export async function saveProjectResearch(projectId: string, videoId: string, body: Record<string, unknown>, userId: string) {
-  const video = await getProjectVideo(projectId, videoId);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const video = await getProjectVideo(id, videoId);
   const topicId = String(body.topic_id ?? body.topicId ?? '').trim() || null;
   if (topicId) {
-    const topic = await q(undefined, `SELECT id FROM youtube_research_topics WHERE id=$1 AND project_id=$2 AND active`, [topicId, projectId]);
+    const topic = await q(undefined, `SELECT id FROM youtube_research_topics WHERE id=$1 AND project_id=$2 AND active`, [topicId, id]);
     if (!topic.rows[0]) throw new FinanceValidationError('Choose a topic from this project.');
   }
   const caption = clean(body.thumbnail_caption ?? body.thumbnailCaption, 500);
@@ -625,24 +781,26 @@ export async function saveProjectResearch(projectId: string, videoId: string, bo
     `INSERT INTO youtube_project_video_research (project_id, video_id, topic_id, thumbnail_caption, research_notes, updated_by)
      VALUES ($1,$2,$3,$4,$5,$6)
      ON CONFLICT (project_id, video_id) DO UPDATE SET topic_id=$3, thumbnail_caption=$4, research_notes=$5, updated_by=$6`,
-    [projectId, video.id, topicId, caption, notes, userId]
+    [id, video.id, topicId, caption, notes, userId]
   );
-  await audit(userId, 'YouTube Project Research Saved', projectId, { videoId });
-  return getProjectVideo(projectId, videoId);
+  await audit(userId, 'YouTube Project Research Saved', id, { videoId });
+  return getProjectVideo(id, videoId);
 }
 
 export async function listProjectTopics(projectId: string) {
-  await requireProject(projectId);
-  const { rows } = await q(undefined, `SELECT * FROM youtube_research_topics WHERE project_id=$1 AND active ORDER BY name`, [projectId]);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const { rows } = await q(undefined, `SELECT * FROM youtube_research_topics WHERE project_id=$1 AND active ORDER BY name`, [id]);
   return rows;
 }
 
 export async function saveProjectTopic(projectId: string, body: Record<string, unknown>, userId: string) {
-  await requireProject(projectId);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
   const name = clean(body.name, 80);
   if (!name || name.length < 2) throw new FinanceValidationError('Topic name must be 2 to 80 characters.');
   try {
-    const { rows } = await q(undefined, `INSERT INTO youtube_research_topics (name, description, project_id, created_by) VALUES ($1,$2,$3,$4) RETURNING *`, [name, clean(body.description, 500), projectId, userId]);
+    const { rows } = await q(undefined, `INSERT INTO youtube_research_topics (name, description, project_id, created_by) VALUES ($1,$2,$3,$4) RETURNING *`, [name, clean(body.description, 500), id, userId]);
     return rows[0];
   } catch (err) {
     if (err instanceof Error && /duplicate key|youtube_topics_project_name_lower/i.test(err.message)) {
@@ -653,7 +811,9 @@ export async function saveProjectTopic(projectId: string, body: Record<string, u
 }
 
 export async function archiveProjectTopic(projectId: string, topicId: string) {
-  const { rows } = await q(undefined, `UPDATE youtube_research_topics SET active=FALSE WHERE id=$1 AND project_id=$2 RETURNING id`, [topicId, projectId]);
+  const project = await requireProject(projectId);
+  const id = String(project.id);
+  const { rows } = await q(undefined, `UPDATE youtube_research_topics SET active=FALSE WHERE id=$1 AND project_id=$2 RETURNING id`, [topicId, id]);
   if (!rows[0]) throw new FinanceNotFoundError('Topic not found');
   return { ok: true };
 }
@@ -671,7 +831,8 @@ function insightTrunc(params: VideoQuery) {
 }
 
 export async function projectVideoInsights(params: VideoQuery) {
-  await requireProject(params.projectId);
+  const project = await requireProject(params.projectId);
+  params = { ...params, projectId: String(project.id) };
   const filter = videoWhere(params);
   const grain = insightTrunc(params);
   const trunc = grain === 'week' ? "date_trunc('week', v.published_at)" : "date_trunc('month', v.published_at)";
@@ -1000,7 +1161,8 @@ export async function importProject(projectId: string, body: Record<string, unkn
 }
 
 export async function projectExportRows(params: VideoQuery) {
-  await requireProject(params.projectId);
+  const project = await requireProject(params.projectId);
+  params = { ...params, projectId: String(project.id) };
   const filter = videoWhere(params);
   const { rows } = await q(undefined, `${PROJECT_VIDEO_SELECT} WHERE ${filter.where} ORDER BY ${filter.sort} LIMIT 5001`, filter.values);
   if (rows.length > 5000) throw new FinanceValidationError('Narrow the filters. Exports include up to 5,000 rows.');

@@ -1,7 +1,6 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import QuickHistory from '@/components/admin/youtube/QuickHistory';
-
-export default function QuickAnalysisPage() {
-  return <QuickHistory kind="analysis" />;
+/** Quick Analysis merged into Reports. */
+export default function QuickAnalysisRedirectPage() {
+  redirect('/youtube/quick-reports');
 }

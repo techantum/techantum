@@ -46,6 +46,9 @@ export function partnerYoutubeAccess(method: string, path: string[]) {
   if (head === 'settings') return method === 'GET' || method === 'POST' || method === 'PATCH' ? 'allow' : 'deny';
   if (head === 'ai-training') return method === 'GET' || method === 'POST' || method === 'DELETE' ? 'allow' : 'deny';
   if (head === 'quick') return method === 'GET' ? 'allow' : 'deny';
+  if (head === 'platforms') return method === 'GET' || method === 'POST' || method === 'PATCH' || method === 'DELETE' ? 'allow' : 'deny';
+  if (head === 'research-reports' || head === 'research-sessions') return method === 'GET' ? 'allow' : 'deny';
+  if (head === 'access') return method === 'GET' ? 'allow' : 'deny';
   if (head === 'projects') {
     if (!path[1]) return method === 'GET' || method === 'POST' ? 'allow' : 'deny';
     return 'project';
@@ -59,17 +62,35 @@ export function partnerYoutubeAccess(method: string, path: string[]) {
   return 'deny';
 }
 
-export async function assertYoutubeProject(projectId: string) {
+/** Resolve project by UUID, project_code, or name slug. Returns the project UUID. */
+export async function assertYoutubeProject(projectId: string): Promise<string> {
+  if (!projectId) throw new FinanceNotFoundError('Research project not found');
   const partnerId = currentYoutubePartnerId();
   const saasAccountId = currentSaasAccountId();
-  if ((!partnerId && !saasAccountId) || !projectId) return;
-  const { rows } = await q<{ partner_id: string | null; saas_account_id: string | null }>(
+  const values: unknown[] = [projectId];
+  const where = [`(
+    id::text = $1
+    OR lower(COALESCE(project_code, '')) = lower($1)
+    OR lower(regexp_replace(regexp_replace(COALESCE(name, ''), '[^a-zA-Z0-9]+', '-', 'g'), '(^-+|-+$)', '', 'g')) = lower($1)
+  )`];
+  if (saasAccountId) {
+    values.push(saasAccountId);
+    where.push(`saas_account_id=$${values.length}`);
+  } else if (partnerId) {
+    values.push(partnerId);
+    where.push(`partner_id=$${values.length}`);
+    where.push('saas_account_id IS NULL');
+  }
+  const { rows } = await q<{ id: string }>(
     undefined,
-    `SELECT partner_id, saas_account_id FROM youtube_research_projects WHERE id=$1`,
-    [projectId]
+    `SELECT id FROM youtube_research_projects
+     WHERE ${where.join(' AND ')}
+     ORDER BY CASE WHEN id::text = $1 THEN 0 ELSE 1 END, updated_at DESC NULLS LAST
+     LIMIT 1`,
+    values,
   );
-  if (saasAccountId && rows[0]?.saas_account_id !== saasAccountId) throw new FinanceNotFoundError('Research project not found');
-  if (partnerId && rows[0]?.partner_id !== partnerId) throw new FinanceNotFoundError('Research project not found');
+  if (!rows[0]) throw new FinanceNotFoundError('Research project not found');
+  return String(rows[0].id);
 }
 
 export async function assertYoutubeChannel(channelId: string) {

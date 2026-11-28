@@ -108,14 +108,12 @@ export default function QuickHistory({ kind }: { kind: Kind }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-bricolage text-3xl font-bold text-slate-900">{kind === 'analysis' ? 'Quick Analysis' : 'Quick Reports'}</h1>
+          <h1 className="font-bricolage text-3xl font-bold text-slate-900">Reports</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {kind === 'analysis'
-              ? 'Quickly analyze public videos or posts without creating a full project. Start with a platform, then add URLs.'
-              : 'Generate and download comparison reports from public videos or posts. Start with a platform, then add URLs.'}
+            Generate and download comparison reports from public videos or posts. Start with a platform, then add URLs.
           </p>
         </div>
-        <Link href={kind === 'analysis' ? `${base}/quick-analysis/new` : `${base}/quick-reports/new`} className="inline-flex h-11 items-center gap-2 rounded-full bg-violet-700 px-4 text-sm font-semibold text-white shadow-sm">
+        <Link href={`${base}/quick-reports/new`} className="inline-flex h-11 items-center gap-2 rounded-full bg-violet-700 px-4 text-sm font-semibold text-white shadow-sm">
           Start now
         </Link>
       </div>

@@ -140,8 +140,14 @@ export async function researchHome() {
   const scopedProjects = scopeSql('p2');
   const saasId = currentSaasAccountId();
   const projectSql = `FROM youtube_research_projects p
-     LEFT JOIN youtube_project_channels opc ON opc.project_id=p.id AND opc.relationship='own'
-     LEFT JOIN youtube_channels own ON own.id=opc.channel_id
+     LEFT JOIN LATERAL (
+       SELECT c.channel_name, c.channel_handle, c.thumbnail_url, c.youtube_channel_id, c.last_refreshed_at
+       FROM youtube_project_channels pc
+       JOIN youtube_channels c ON c.id = pc.channel_id
+       WHERE pc.project_id = p.id AND pc.relationship = 'own'
+       ORDER BY pc.created_at ASC
+       LIMIT 1
+     ) own ON TRUE
      WHERE ${scope.sql}`;
 
   const [counts, channels, videos, reports, listed, weeks, latestReports, team, platformRows, activity] = await Promise.all([

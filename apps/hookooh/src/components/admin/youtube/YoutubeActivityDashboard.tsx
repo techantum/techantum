@@ -10,7 +10,7 @@ import { rememberProject, useYoutubePageBase, yt } from '@/components/admin/yout
 import { PlatformLogo } from '@/components/marketing/BrandIcons';
 import { PLATFORM_COPY, RESEARCH_PLATFORMS, platformCopy, researchOpenHref } from '@/lib/research/platforms';
 import Icon from '@/components/ui/AppIcon';
-import { firstNameFrom, greetingForHour, type HomeProject } from '@/lib/youtube/home-display';
+import { firstNameFrom, greetingForHour, projectPath, type HomeProject } from '@/lib/youtube/home-display';
 
 const RANGES = [
   { id: '7', label: 'Last 7 days' },
@@ -173,16 +173,9 @@ export default function YoutubeActivityDashboard({
       <div className="grid gap-3 lg:grid-cols-3">
         {[
           {
-            href: `${base}/quick-analysis`,
-            title: 'Quick Analysis',
-            copy: 'Pick a platform, add video or post URLs, and compare them without a full project.',
-            icon: 'BoltIcon',
-            tint: 'bg-rose-50 text-rose-500',
-          },
-          {
             href: `${base}/quick-reports`,
-            title: 'Quick Report',
-            copy: 'Pick a platform, add video or post URLs, and download a comparison report.',
+            title: 'Reports',
+            copy: 'Pick a platform, add video or post URLs, and generate a comparison report without a full project.',
             icon: 'DocumentTextIcon',
             tint: 'bg-sky-50 text-sky-600',
           },
@@ -240,7 +233,7 @@ export default function YoutubeActivityDashboard({
                 {recent.map((project) => (
                   <tr key={project.id} className="border-t border-slate-50">
                     <td className="px-5 py-3">
-                      <button type="button" className="flex items-center gap-2 text-left font-semibold text-slate-800" onClick={() => router.push(`/projects/${project.id}`)}>
+                      <button type="button" className="flex items-center gap-2 text-left font-semibold text-slate-800" onClick={() => router.push(projectPath(project))}>
                         <ChannelStack project={project} />
                         <span>
                           <span className="block truncate">{project.name}</span>

@@ -61,8 +61,8 @@ export default function QuickVideoWizard({ intent }: { intent: 'analysis' | 'rep
     const saved = await yt('projects', {
       method: 'POST',
       body: JSON.stringify({
-        name: intent === 'report' ? `Quick Report · ${new Date().toISOString().slice(0, 10)}` : `Quick Analysis · ${new Date().toISOString().slice(0, 10)}`,
-        objective: intent === 'report' ? 'Ad-hoc comparison report' : 'Ad-hoc content analysis',
+        name: `Report · ${new Date().toISOString().slice(0, 10)}`,
+        objective: 'Ad-hoc comparison report',
         status: 'todo',
         platform,
       }),
@@ -181,7 +181,6 @@ export default function QuickVideoWizard({ intent }: { intent: 'analysis' | 'rep
     }
   };
 
-  const analysis = intent === 'analysis';
   const copy = platformCopy(platform);
   const noun = copy.content;
   const nouns = copy.contentPlural;
@@ -191,14 +190,12 @@ export default function QuickVideoWizard({ intent }: { intent: 'analysis' | 'rep
     <div className="space-y-6 pb-28">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Link href={analysis ? `${base}/quick-analysis` : `${base}/quick-reports`} className="inline-flex items-center gap-1 text-sm font-semibold text-slate-500 hover:text-slate-800">
-            <Icon name="ArrowLeftIcon" size={16} /> {analysis ? 'Back to Quick Analysis' : 'Back'}
+          <Link href={`${base}/quick-reports`} className="inline-flex items-center gap-1 text-sm font-semibold text-slate-500 hover:text-slate-800">
+            <Icon name="ArrowLeftIcon" size={16} /> Back to Reports
           </Link>
-          <h1 className="mt-2 font-bricolage text-3xl font-bold text-slate-900">{analysis ? 'New Quick Analysis' : 'New Quick Report'}</h1>
+          <h1 className="mt-2 font-bricolage text-3xl font-bold text-slate-900">New Report</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {analysis
-              ? 'Choose a platform, add public URLs, select the ones you want, and generate insights in seconds.'
-              : 'Choose a platform, add public URLs, select the ones you want, and generate a downloadable report.'}
+            Choose a platform, add public URLs, select the ones you want, and generate a downloadable report.
           </p>
         </div>
       </div>
@@ -207,7 +204,7 @@ export default function QuickVideoWizard({ intent }: { intent: 'analysis' | 'rep
         {[
           { n: 1, title: 'Choose platform', copy: 'YouTube, Facebook, Instagram, or LinkedIn' },
           { n: 2, title: platform === 'youtube' ? 'Add video URLs' : 'Add post URLs', copy: platform === 'youtube' ? 'Paste YouTube video links' : `Paste public ${copy.label} post links` },
-          { n: 3, title: analysis ? 'Analyze selected' : 'Generate report', copy: analysis ? 'Generate insights' : 'Create your downloadable report' },
+          { n: 3, title: 'Generate report', copy: 'Create your downloadable report' },
         ].map((item) => (
           <li key={item.n} className="flex items-start gap-3">
             <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold ${item.n <= step || videos.length ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{item.n}</span>
@@ -409,31 +406,17 @@ export default function QuickVideoWizard({ intent }: { intent: 'analysis' | 'rep
         <div className="fixed inset-x-0 bottom-4 z-[70] mx-auto flex max-w-5xl flex-wrap items-center gap-3 rounded-full border border-violet-100 bg-white px-4 py-3 shadow-xl lg:left-72">
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-violet-600 text-sm font-bold text-white">{selected.length}</span>
           <span className="text-sm font-semibold text-slate-800">{selected.length} {selected.length === 1 ? noun : nouns} selected</span>
-          <span className="hidden text-sm text-slate-400 sm:inline">{analysis ? 'Choose an action to continue with your analysis' : ''}</span>
-          {analysis ? null : (
-            <label className="ml-auto flex items-center gap-2 text-sm text-slate-600">
-              Report format
-              <select value={reportType} onChange={(event) => setReportType(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1">
-                <option value="pdf-exec" disabled>PDF</option>
-                {REPORT_TYPES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-          )}
+          <label className="ml-auto flex items-center gap-2 text-sm text-slate-600">
+            Report format
+            <select value={reportType} onChange={(event) => setReportType(event.target.value)} className="rounded-lg border border-slate-200 px-2 py-1">
+              <option value="pdf-exec" disabled>PDF</option>
+              {REPORT_TYPES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
           <button type="button" className="text-sm font-semibold text-slate-500" onClick={() => setSelected([])}>Clear selection</button>
-          {analysis ? (
-            <>
-              <button type="button" className="inline-flex items-center gap-2 rounded-full border border-violet-200 px-4 py-2 text-sm font-semibold text-violet-700" onClick={() => setInsightsOpen(true)}>
-                <Icon name="SparklesIcon" size={16} /> Generate Quick Insights
-              </button>
-              <button type="button" className="inline-flex items-center gap-2 rounded-full bg-violet-700 px-4 py-2 text-sm font-semibold text-white" onClick={() => setAnalyseOpen(true)}>
-                <Icon name="PlayIcon" size={16} /> Analyze Selected
-              </button>
-            </>
-          ) : (
-            <button type="button" disabled={!!busy} className="ml-auto inline-flex items-center gap-2 rounded-full bg-violet-700 px-4 py-2 text-sm font-semibold text-white" onClick={() => void runReport()}>
-              <Icon name="DocumentChartBarIcon" size={16} /> Generate Report
-            </button>
-          )}
+          <button type="button" disabled={!!busy} className="inline-flex items-center gap-2 rounded-full bg-violet-700 px-4 py-2 text-sm font-semibold text-white" onClick={() => void runReport()}>
+            <Icon name="DocumentChartBarIcon" size={16} /> Generate Report
+          </button>
         </div>
       ) : null}
 

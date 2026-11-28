@@ -787,15 +787,22 @@ function presentAnalysis(row: Record<string, any>) {
     limitations: row.limitations,
     provider: row.provider,
     model: row.model,
+    session_id: row.session_id || null,
     error_summary: row.error_summary,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
-export async function listAiAnalyses(projectId: string) {
-  await assertYoutubeProject(projectId);
-  const { rows } = await q(undefined, `SELECT id, project_id, name, status, config, provider, model, created_at, updated_at,
+export async function listAiAnalyses(projectId: string, opts?: { sessionId?: string }) {
+  projectId = await assertYoutubeProject(projectId);
+  const values: unknown[] = [projectId];
+  const where = ['project_id=$1'];
+  if (opts?.sessionId) {
+    values.push(opts.sessionId);
+    where.push(`session_id=$${values.length}`);
+  }
+  const { rows } = await q(undefined, `SELECT id, project_id, name, status, config, provider, model, session_id, created_at, updated_at,
     COALESCE(jsonb_array_length(evidence->'videos'), 0)::int AS video_count,
     (
       SELECT jsonb_agg(jsonb_build_object(
@@ -814,12 +821,12 @@ export async function listAiAnalyses(projectId: string) {
       ))
       FROM jsonb_array_elements(COALESCE(evidence->'videos', '[]'::jsonb)) AS item
     ) AS videos
-    FROM youtube_ai_analyses WHERE project_id=$1 ORDER BY created_at DESC LIMIT 100`, [projectId]);
+    FROM youtube_ai_analyses WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 100`, values);
   return rows;
 }
 
 export async function getAiAnalysis(projectId: string, id: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const { rows } = await q(undefined, `SELECT * FROM youtube_ai_analyses WHERE project_id=$1 AND id=$2`, [projectId, id]);
   if (!rows[0]) throw new FinanceNotFoundError('Analysis not found');
   const actions = await q(undefined, `SELECT * FROM youtube_ai_actions WHERE analysis_id=$1 ORDER BY created_at`, [id]);
@@ -921,14 +928,50 @@ async function gatherEvidence(projectId: string, config: AiResearchConfig) {
 }
 
 export async function createAiAnalysis(projectId: string, body: Record<string, unknown>, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const config = parseAiResearchConfig(body);
   const compareOnly = body.mode === 'compare' || body.skipAi === true;
   const name = cleanText(body.name, 120) || (compareOnly ? 'Video comparison' : `AI Analysis · ${config.goals.join(', ')}`);
-  const inserted = await q(undefined, `INSERT INTO youtube_ai_analyses (project_id, name, status, config, created_by) VALUES ($1,$2,'generating',$3::jsonb,$4) RETURNING id`, [projectId, name, JSON.stringify({ ...config, mode: compareOnly ? 'compare' : 'insights', workspace: String(body.workspace || '') }), userId]);
+  const sessionId = String(body.session_id || body.sessionId || '').trim() || null;
+  if (sessionId) {
+    const { updateResearchSession } = await import('@/lib/youtube/research-sessions');
+    await updateResearchSession(sessionId, { status: 'analyzing' }).catch(() => undefined);
+  }
+  const inserted = await q(
+    undefined,
+    `INSERT INTO youtube_ai_analyses (project_id, name, status, config, created_by, session_id) VALUES ($1,$2,'generating',$3::jsonb,$4,$5) RETURNING id`,
+    [projectId, name, JSON.stringify({ ...config, mode: compareOnly ? 'compare' : 'insights', workspace: String(body.workspace || ''), session_id: sessionId }), userId, sessionId]
+  );
   const id = inserted.rows[0].id;
   try {
-    const evidence = compareOnly ? await collectEvidence(projectId, config) : await gatherEvidence(projectId, config);
+    let evidence: Awaited<ReturnType<typeof collectEvidence>>;
+    if (sessionId && config.source === 'selected' && config.videoIds.length) {
+      const { getSessionVideosByIds, listSessionChannels } = await import('@/lib/youtube/research-sessions');
+      const sessionChannels = await listSessionChannels(sessionId);
+      const rows = await getSessionVideosByIds(sessionId, config.videoIds);
+      const videos = rows.map((row) => compactVideo(row as Record<string, any>, sessionChannels as any[]));
+      if (!videos.length) throw new FinanceValidationError('Select videos that belong to this research session.');
+      evidence = {
+        notice: AI_RESEARCH_NOTICE,
+        analyticsAvailable: false,
+        analyticsMessage: ANALYTICS_UNAVAILABLE,
+        analyticsHint: ANALYTICS_HINT,
+        channelCount: sessionChannels.length,
+        ownChannelCount: sessionChannels.filter((channel) => channel.relationship === 'own').length,
+        videos,
+        groups: classifyVideos(videos),
+      };
+      if (!compareOnly) {
+        try {
+          evidence.videos = await enrichComparisonVideos(evidence.videos, projectId);
+        } catch { /* best-effort */ }
+        try {
+          evidence.videos = await enrichSpokenContent(evidence.videos);
+        } catch { /* best-effort */ }
+      }
+    } else {
+      evidence = compareOnly ? await collectEvidence(projectId, config) : await gatherEvidence(projectId, config);
+    }
     let result: Record<string, any> = { video_briefs: [], observations: [], recommendations: [], insights: null, limitations: [] };
     let provider = null;
     let model = null;
@@ -956,17 +999,25 @@ export async function createAiAnalysis(projectId: string, body: Record<string, u
         );
       }
     }
-    await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube AI Analysis Created','youtube_ai_analysis',$2,$3::jsonb)`, [userId, id, JSON.stringify({ projectId, goals: config.goals, mode: compareOnly ? 'compare' : 'insights' })]);
+    if (sessionId) {
+      const { updateResearchSession } = await import('@/lib/youtube/research-sessions');
+      await updateResearchSession(sessionId, { status: 'analysis_completed' }).catch(() => undefined);
+    }
+    await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube AI Analysis Created','youtube_ai_analysis',$2,$3::jsonb)`, [userId, id, JSON.stringify({ projectId, goals: config.goals, mode: compareOnly ? 'compare' : 'insights', sessionId })]);
     return getAiAnalysis(projectId, id);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Analysis failed';
     await q(undefined, `UPDATE youtube_ai_analyses SET status='failed', error_summary=$2, updated_at=NOW() WHERE id=$1`, [id, message]);
+    if (sessionId) {
+      const { updateResearchSession } = await import('@/lib/youtube/research-sessions');
+      await updateResearchSession(sessionId, { status: 'failed' }).catch(() => undefined);
+    }
     throw err;
   }
 }
 
 export async function generateAiInsights(projectId: string, analysisId: string, body: Record<string, unknown>, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const existing = await getAiAnalysis(projectId, analysisId);
   const config = parseAiResearchConfig({ ...(existing.config || {}), ...body, source: 'selected', videoIds: body.videoIds || existing.config?.videoIds });
   await q(undefined, `UPDATE youtube_ai_analyses SET status='generating', config=$2::jsonb, updated_at=NOW() WHERE id=$1`, [analysisId, JSON.stringify({ ...config, mode: 'insights' })]);
@@ -1006,7 +1057,7 @@ export async function generateAiInsights(projectId: string, analysisId: string, 
 }
 
 export async function deleteAiAnalysis(projectId: string, id: string, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const { rows } = await q(undefined, `DELETE FROM youtube_ai_analyses WHERE id=$1 AND project_id=$2 RETURNING id`, [id, projectId]);
   if (!rows[0]) throw new FinanceNotFoundError('Summary not found');
   await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube AI Analysis Deleted','youtube_ai_analysis',$2,$3::jsonb)`, [userId, id, JSON.stringify({ projectId })]);
@@ -1014,7 +1065,7 @@ export async function deleteAiAnalysis(projectId: string, id: string, userId: st
 }
 
 export async function updateAiAction(projectId: string, actionId: string, body: Record<string, unknown>, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const status = String(body.status || '');
   if (!ACTION_STATUSES.includes(status as (typeof ACTION_STATUSES)[number])) {
     throw new FinanceValidationError('Choose a supported action status.');
@@ -1055,11 +1106,17 @@ function presentResearchReport(row: Record<string, any>) {
   };
 }
 
-export async function listResearchReports(projectId: string) {
-  await assertYoutubeProject(projectId);
+export async function listResearchReports(projectId: string, opts?: { sessionId?: string }) {
+  const resolvedId = await assertYoutubeProject(projectId);
+  const values: unknown[] = [resolvedId];
+  const where = ['r.project_id=$1'];
+  if (opts?.sessionId) {
+    values.push(opts.sessionId);
+    where.push(`r.session_id=$${values.length}`);
+  }
   const { rows } = await q(
     undefined,
-    `SELECT r.id, r.project_id, r.analysis_id, r.name, r.report_type, r.status, r.generated_by, r.generated_at, r.archived_at, r.payload,
+    `SELECT r.id, r.project_id, r.analysis_id, r.name, r.report_type, r.status, r.generated_by, r.generated_at, r.archived_at, r.payload, r.session_id,
             p.name AS project_name, p.project_code, p.platform,
             COALESCE(jsonb_array_length(r.payload->'evidence'->'videos'), 0)::int AS video_count,
             COALESCE((
@@ -1070,10 +1127,10 @@ export async function listResearchReports(projectId: string) {
      FROM youtube_research_reports r
      JOIN youtube_research_projects p ON p.id = r.project_id
      LEFT JOIN youtube_ai_analyses a ON a.id = r.analysis_id
-     WHERE r.project_id=$1
+     WHERE ${where.join(' AND ')}
      ORDER BY r.generated_at DESC
      LIMIT 120`,
-    [projectId]
+    values
   );
   return rows.map(presentResearchReport);
 }
@@ -1084,6 +1141,7 @@ export async function listAccountResearchReports(params: {
   platform?: string;
   reportType?: string;
   days?: number;
+  sessionId?: string;
 } = {}) {
   const saasId = currentSaasAccountId();
   const partnerId = currentYoutubePartnerId();
@@ -1100,8 +1158,12 @@ export async function listAccountResearchReports(params: {
     where.push('p.partner_id IS NULL AND p.saas_account_id IS NULL');
   }
   if (params.projectId) {
-    values.push(params.projectId);
+    values.push(await assertYoutubeProject(params.projectId));
     where.push(`r.project_id=$${values.length}`);
+  }
+  if (params.sessionId) {
+    values.push(params.sessionId);
+    where.push(`r.session_id=$${values.length}`);
   }
   if (params.platform && params.platform !== 'all') {
     values.push(params.platform);
@@ -1141,23 +1203,34 @@ export async function listAccountResearchReports(params: {
 }
 
 export async function createResearchReport(projectId: string, body: Record<string, unknown>, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const typeRaw = String(body.report_type || body.reportType || 'executive');
   const reportType = REPORT_TYPES.some((item) => item.id === typeRaw) ? typeRaw : 'executive';
   const analysisId = String(body.analysis_id || body.analysisId || '');
-  const videoIds = Array.isArray(body.videoIds) ? [...new Set(body.videoIds.map(String).filter(Boolean))].slice(0, 40) : [];
+  const videoIds = Array.isArray(body.videoIds) ? [...new Set(body.videoIds.map(String).filter(Boolean))] : [];
+  const sessionId = String(body.session_id || body.sessionId || '').trim();
   if (!analysisId && videoIds.length) {
-    const channels = await listProjectChannels(projectId);
-    const listed = await listProjectVideos({
-      projectId,
-      videoIds,
-      page: 1,
-      pageSize: 40,
-      includeTotal: false,
-      sort: 'view_count',
-    });
-    const videos = listed.rows.map((row) => compactVideo(row as Record<string, any>, channels));
-    if (!videos.length) throw new FinanceValidationError('Select videos that belong to this project.');
+    if (videoIds.length > 5) throw new FinanceValidationError('You can select a maximum of 5 videos for analysis.');
+    let videos: ReturnType<typeof compactVideo>[] = [];
+    if (sessionId) {
+      const { getSessionVideosByIds, updateResearchSession } = await import('@/lib/youtube/research-sessions');
+      const rows = await getSessionVideosByIds(sessionId, videoIds);
+      videos = rows.map((row) => compactVideo(row as Record<string, any>, []));
+      if (!videos.length) throw new FinanceValidationError('Select videos that belong to this research session.');
+      await updateResearchSession(sessionId, { status: 'analyzing' }).catch(() => undefined);
+    } else {
+      const channels = await listProjectChannels(projectId);
+      const listed = await listProjectVideos({
+        projectId,
+        videoIds,
+        page: 1,
+        pageSize: 5,
+        includeTotal: false,
+        sort: 'view_count',
+      });
+      videos = listed.rows.map((row) => compactVideo(row as Record<string, any>, channels));
+      if (!videos.length) throw new FinanceValidationError('Select videos that belong to this project.');
+    }
     const { rows: projectRows } = await q<{ platform: string | null }>(
       undefined,
       `SELECT platform FROM youtube_research_projects WHERE id=$1`,
@@ -1171,6 +1244,7 @@ export async function createResearchReport(projectId: string, body: Record<strin
       mode: 'selected_snapshot',
       analysis_mode: analysisMode,
       platform,
+      session_id: sessionId || null,
       workspace: String(body.workspace || ''),
       analysis: null,
       evidence: { videos },
@@ -1179,10 +1253,14 @@ export async function createResearchReport(projectId: string, body: Record<strin
     };
     const { rows } = await q(
       undefined,
-      `INSERT INTO youtube_research_reports (project_id, analysis_id, name, report_type, status, payload, generated_by) VALUES ($1,NULL,$2,$3,'ready',$4::jsonb,$5) RETURNING *`,
-      [projectId, name, reportType, JSON.stringify(payload), userId]
+      `INSERT INTO youtube_research_reports (project_id, analysis_id, name, report_type, status, payload, generated_by, session_id) VALUES ($1,NULL,$2,$3,'ready',$4::jsonb,$5,$6) RETURNING *`,
+      [projectId, name, reportType, JSON.stringify(payload), userId, sessionId || null]
     );
-    await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Created','youtube_research_report',$2,$3::jsonb)`, [userId, rows[0].id, JSON.stringify({ reportType, mode: 'selected_snapshot', videoCount: videos.length })]);
+    if (sessionId) {
+      const { updateResearchSession } = await import('@/lib/youtube/research-sessions');
+      await updateResearchSession(sessionId, { status: 'analysis_completed' }).catch(() => undefined);
+    }
+    await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Created','youtube_research_report',$2,$3::jsonb)`, [userId, rows[0].id, JSON.stringify({ reportType, mode: 'selected_snapshot', videoCount: videos.length, sessionId: sessionId || null })]);
     return rows[0];
   }
   if (!analysisId) throw new FinanceValidationError('Select videos on Research, or choose a saved comparison, before creating a report.');
@@ -1210,17 +1288,23 @@ export async function createResearchReport(projectId: string, body: Record<strin
     actions: analysis.actions,
     notice: AI_RESEARCH_NOTICE,
   };
+  const reportSessionId = sessionId || String((analysis as { session_id?: string }).session_id || '').trim() || null;
+  const payloadWithSession = { ...payload, session_id: reportSessionId };
   const { rows } = await q(
     undefined,
-    `INSERT INTO youtube_research_reports (project_id, analysis_id, name, report_type, status, payload, generated_by) VALUES ($1,$2,$3,$4,'ready',$5::jsonb,$6) RETURNING *`,
-    [projectId, analysisId, name, reportType, JSON.stringify(payload), userId]
+    `INSERT INTO youtube_research_reports (project_id, analysis_id, name, report_type, status, payload, generated_by, session_id) VALUES ($1,$2,$3,$4,'ready',$5::jsonb,$6,$7) RETURNING *`,
+    [projectId, analysisId, name, reportType, JSON.stringify(payloadWithSession), userId, reportSessionId]
   );
-  await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Created','youtube_research_report',$2,$3::jsonb)`, [userId, rows[0].id, JSON.stringify({ reportType })]);
+  if (reportSessionId) {
+    const { updateResearchSession } = await import('@/lib/youtube/research-sessions');
+    await updateResearchSession(reportSessionId, { status: 'analysis_completed' }).catch(() => undefined);
+  }
+  await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Created','youtube_research_report',$2,$3::jsonb)`, [userId, rows[0].id, JSON.stringify({ reportType, sessionId: reportSessionId })]);
   return rows[0];
 }
 
 export async function archiveResearchReport(projectId: string, id: string, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const { rows } = await q(undefined, `UPDATE youtube_research_reports SET status='archived', archived_at=NOW() WHERE id=$1 AND project_id=$2 RETURNING id`, [id, projectId]);
   if (!rows[0]) throw new FinanceNotFoundError('Report not found');
   await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Archived','youtube_research_report',$2,'{}'::jsonb)`, [userId, id]);
@@ -1228,7 +1312,7 @@ export async function archiveResearchReport(projectId: string, id: string, userI
 }
 
 export async function deleteResearchReport(projectId: string, id: string, userId: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const { rows } = await q(undefined, `DELETE FROM youtube_research_reports WHERE id=$1 AND project_id=$2 RETURNING id`, [id, projectId]);
   if (!rows[0]) throw new FinanceNotFoundError('Report not found');
   await q(undefined, `INSERT INTO youtube_audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES ($1,'YouTube Research Report Deleted','youtube_research_report',$2,$3::jsonb)`, [userId, id, JSON.stringify({ projectId })]);
@@ -1236,7 +1320,7 @@ export async function deleteResearchReport(projectId: string, id: string, userId
 }
 
 export async function getResearchReport(projectId: string, id: string) {
-  await assertYoutubeProject(projectId);
+  projectId = await assertYoutubeProject(projectId);
   const { rows } = await q(undefined, `SELECT * FROM youtube_research_reports WHERE project_id=$1 AND id=$2`, [projectId, id]);
   if (!rows[0]) throw new FinanceNotFoundError('Report not found');
   const report = rows[0];

@@ -122,6 +122,8 @@ function AnalysisWorkspace() {
   const router = useRouter();
   const search = useSearchParams();
   const analysisId = search?.get('id') || '';
+  const sessionId = search?.get('session')
+    || (typeof window !== 'undefined' ? window.sessionStorage.getItem('hookooh_research_session') || '' : '');
   const access = useYoutubeAccess();
   const manage = allow(access, 'youtube_research.channels.manage');
   const [rows, setRows] = useState<Record<string, any>[]>([]);
@@ -137,10 +139,12 @@ function AnalysisWorkspace() {
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState('');
 
-  const listHref = `${base}/channel-compare`;
+  const sessionQuery = sessionId ? `?session=${encodeURIComponent(sessionId)}` : '';
+  const listHref = `${base}/channel-compare${sessionQuery}`;
 
   const loadList = async () => {
-    const listed = await yt(`projects/${projectId}/ai-analyses`);
+    const query = sessionId ? `?session=${encodeURIComponent(sessionId)}` : '';
+    const listed = await yt(`projects/${projectId}/ai-analyses${query}`);
     setRows(asList(listed));
   };
 
@@ -163,7 +167,7 @@ function AnalysisWorkspace() {
         setReady(true);
       }
     })();
-  }, [projectId, analysisId]);
+  }, [projectId, analysisId, sessionId]);
 
   useEffect(() => {
     if (!projectId || !analysisId || current?.status !== 'generating') return;
@@ -183,12 +187,12 @@ function AnalysisWorkspace() {
             <Icon name="UserGroupIcon" size={16} /> Channel management
           </Link>
         ) : null}
-        <Link className={partnerBtnPrimary} href={researchContentHref(base)}>
+        <Link className={partnerBtnPrimary} href={`${researchContentHref(base)}${sessionQuery}`}>
           <Icon name="SparklesIcon" size={16} /> Analyse videos
         </Link>
       </>
     )
-  ), [analysisId, base, manage]);
+  ), [analysisId, base, manage, sessionQuery]);
   useYoutubeRailActions(headerActions);
 
   const channelOptions = useMemo(() => {
@@ -264,7 +268,7 @@ function AnalysisWorkspace() {
     setError('');
     setMessage('');
     try {
-      await saveAndDownloadAnalysisReport(projectId, row);
+      await saveAndDownloadAnalysisReport(projectId, { id: String(row.id), name: row.name, session_id: row.session_id }, 'competitor', sessionId || undefined);
       setMessage('Report downloaded and saved to Reports.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate the report');
@@ -292,6 +296,22 @@ function AnalysisWorkspace() {
     );
   }
 
+  if (sessionId && !rows.length) {
+    return (
+      <div className="space-y-4">
+        {error ? <AdminAlert variant="error">{error}</AdminAlert> : null}
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center">
+          <p className="text-sm font-semibold text-slate-800">No analysis for this research session yet</p>
+          <p className="mt-1 text-sm text-slate-500">
+            Select videos on Research and click Analyze Selected. Each analysis creates a new report for this session only.
+          </p>
+          <Link className={`${partnerBtnPrimary} mt-4 inline-flex`} href={`${researchContentHref(base)}${sessionQuery}`}>
+            Back to Research
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -301,9 +321,9 @@ function AnalysisWorkspace() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          { label: 'Total analyses', value: stats.total, hint: 'Comparisons in this project', icon: 'DocumentTextIcon', tone: 'bg-violet-50 text-violet-600' },
+          { label: 'Total analyses', value: stats.total, hint: sessionId ? 'Comparisons in this research session' : 'Comparisons in this project', icon: 'DocumentTextIcon', tone: 'bg-violet-50 text-violet-600' },
           { label: 'Completed', value: stats.completed, hint: stats.total ? `${Math.round((stats.completed / stats.total) * 100)}%` : '0%', icon: 'CheckCircleIcon', tone: 'bg-emerald-50 text-emerald-600' },
-          { label: `Compared ${copy.contentPlural}`, value: stats.videos, hint: 'Across all analyses', icon: 'PlayCircleIcon', tone: 'bg-rose-50 text-rose-600' },
+          { label: `Compared ${copy.contentPlural}`, value: stats.videos, hint: sessionId ? 'From this session' : 'Across all analyses', icon: 'PlayCircleIcon', tone: 'bg-rose-50 text-rose-600' },
           { label: `${copy.entityPlural.charAt(0).toUpperCase()}${copy.entityPlural.slice(1)} covered`, value: stats.channels, hint: 'Own and competitor', icon: 'UserGroupIcon', tone: 'bg-sky-50 text-sky-600' },
         ].map((card) => (
           <article key={card.label} className="rounded-2xl border border-slate-100 bg-white px-5 py-4 shadow-sm">

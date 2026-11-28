@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import AdminAlert from '@/components/admin/AdminAlert';
@@ -11,6 +11,7 @@ import { rememberProject, yt } from '@/components/admin/youtube/YoutubeFrame';
 import { PlatformLogo } from '@/components/marketing/BrandIcons';
 import Icon from '@/components/ui/AppIcon';
 import { PLATFORM_COPY, RESEARCH_PLATFORMS, researchOpenHref } from '@/lib/research/platforms';
+import { projectPath } from '@/lib/youtube/home-display';
 
 type ReportRow = {
   id: string;
@@ -66,6 +67,9 @@ function cleanTitle(name?: string | null) {
 
 export default function ProjectResearchReports({ projectId }: { projectId: string }) {
   const router = useRouter();
+  const search = useSearchParams();
+  const sessionId = search?.get('session')
+    || (typeof window !== 'undefined' ? window.sessionStorage.getItem('hookooh_research_session') || '' : '');
   const [project, setProject] = useState<{ id: string; name: string; project_code?: string | null; platform?: string } | null>(null);
   const [projects, setProjects] = useState<{ id: string; name: string; project_code?: string | null }[]>([]);
   const [rows, setRows] = useState<ReportRow[]>([]);
@@ -89,19 +93,23 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
   const [menuPos, setMenuPos] = useState({ top: 0, right: 0 });
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const load = async () => {
+  const loadReports = async () => {
     const days = DATE_OPTIONS.find((item) => item.id === range)?.days || 0;
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
     if (filterProject && filterProject !== 'all') params.set('projectId', filterProject);
     if (reportType !== 'all') params.set('reportType', reportType);
     if (days) params.set('days', String(days));
-    const [reportsBody, projectBody, projectsBody] = await Promise.all([
-      yt(`research-reports?${params}`),
-      projectId ? yt(`projects/${projectId}`).catch(() => null) : Promise.resolve(null),
-      yt('projects?bucket=all&page=1&pageSize=50').catch(() => ({ rows: [] })),
-    ]);
+    if (sessionId) params.set('session', sessionId);
+    const reportsBody = await yt(`research-reports?${params}`);
     setRows(reportsBody.rows || []);
+  };
+
+  const loadMeta = async () => {
+    const [projectBody, projectsBody] = await Promise.all([
+      projectId ? yt(`projects/${projectId}?lite=1`).catch(() => null) : Promise.resolve(null),
+      sessionId ? Promise.resolve({ rows: [] }) : yt('projects?bucket=all&page=1&pageSize=30&lite=1').catch(() => ({ rows: [] })),
+    ]);
     if (projectBody) {
       setProject({
         id: projectBody.id,
@@ -110,6 +118,7 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
         platform: projectBody.platform,
       });
       rememberProject(projectBody.id);
+      setFilterProject(projectBody.id);
     }
     setProjects((projectsBody.rows || []).map((row: any) => ({
       id: row.id,
@@ -121,16 +130,17 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    load()
+    loadReports()
       .catch((err) => { if (!cancelled) setError(err.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
+    loadMeta().catch(() => undefined);
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, filterProject, reportType, range]);
+  }, [projectId, filterProject, reportType, range, sessionId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      load().catch((err) => setError(err.message));
+      loadReports().catch((err) => setError(err.message));
     }, 250);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,7 +182,7 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
   };
 
   const newResearchHref = projectId
-    ? `/projects/${projectId}/research`
+    ? (project ? projectPath(project, '/research') : `/projects/${projectId}/research`)
     : '/research/new';
 
   const viewReport = (row: ReportRow) => {
@@ -187,7 +197,7 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
     try {
       await yt(`projects/${row.project_id}/research-reports/${row.id}`, { method: 'DELETE' });
       setMessage('Report deleted.');
-      await load();
+      await loadReports();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete report');
     } finally {
@@ -217,9 +227,9 @@ export default function ProjectResearchReports({ projectId }: { projectId: strin
             <>
               <Link href="/projects" className="font-medium text-violet-700 hover:text-violet-900">Projects</Link>
               {' › '}
-              <Link href={`/projects/${project.id}`} className="font-medium text-violet-700 hover:text-violet-900">{project.name}</Link>
+              <Link href={projectPath(project)} className="font-medium text-violet-700 hover:text-violet-900">{project.name}</Link>
               {' › '}
-              <Link href={`/projects/${project.id}/research`} className="font-medium text-violet-700 hover:text-violet-900">Research</Link>
+              <Link href={projectPath(project, '/research')} className="font-medium text-violet-700 hover:text-violet-900">Research</Link>
               {' › Reports'}
             </>
           ) : (

@@ -391,19 +391,30 @@ export async function downloadResearchReport(projectId: string, reportId: string
   URL.revokeObjectURL(url);
 }
 
-export async function saveAnalysisAsReport(projectId: string, analysis: { id: string; name?: string | null }, reportType = 'competitor') {
+export async function saveAnalysisAsReport(
+  projectId: string,
+  analysis: { id: string; name?: string | null; session_id?: string | null },
+  reportType = 'competitor',
+  sessionId?: string,
+) {
   return yt(`projects/${projectId}/research-reports`, {
     method: 'POST',
     body: JSON.stringify({
       name: analysis.name || 'Video comparison',
       report_type: reportType,
       analysis_id: analysis.id,
+      session_id: sessionId || analysis.session_id || undefined,
     }),
   });
 }
 
-export async function saveAndDownloadAnalysisReport(projectId: string, analysis: { id: string; name?: string | null }, reportType = 'competitor') {
-  const report = await saveAnalysisAsReport(projectId, analysis, reportType);
+export async function saveAndDownloadAnalysisReport(
+  projectId: string,
+  analysis: { id: string; name?: string | null; session_id?: string | null },
+  reportType = 'competitor',
+  sessionId?: string,
+) {
+  const report = await saveAnalysisAsReport(projectId, analysis, reportType, sessionId);
   await downloadResearchReport(projectId, report.id);
   return report;
 }
